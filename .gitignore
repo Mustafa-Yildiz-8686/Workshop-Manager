@@ -24,3 +24,6 @@ Thumbs.db
 
 # PWA dev files (generated at build time)
 dev-dist/
+
+backups/
+notes/

@@ -1,0 +1,82 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "adminSecrets": {
+      ".read": "auth != null && auth.token.email === 'admin@workshop.local'",
+      ".write": "auth != null && auth.token.email === 'admin@workshop.local'"
+    },
+    "config": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'admin@workshop.local'"
+    },
+    "roomMeta": {
+      ".read": "auth != null && auth.token.email === 'admin@workshop.local'",
+      "$roomCode": {
+        ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,8}$/) && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true))"
+      }
+    },
+    "rooms": {
+      ".read": "auth != null && auth.token.email === 'admin@workshop.local'",
+      "$roomCode": {
+        ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,8}$/)",
+        ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,8}$/) && auth.token.email === 'admin@workshop.local'",
+        "createdAt": {
+          ".validate": "newData.isString() && newData.val().length <= 40"
+        },
+        "settings": {
+          ".write": "auth != null && auth.token.email === 'admin@workshop.local'",
+          "allowMemberCheckout": {
+            ".validate": "newData.isBoolean()"
+          },
+          "$other": { ".validate": false }
+        },
+        "workshops": {
+          ".write": "auth != null && auth.token.email === 'admin@workshop.local'",
+          "$wsId": {
+            ".validate": "newData.hasChildren(['id', 'name', 'color']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 120"
+          }
+        },
+        "categories": {
+          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true))",
+          "$catId": {
+            ".validate": "newData.hasChildren(['id', 'name', 'color']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 120"
+          }
+        },
+        "assets": {
+          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true))",
+          "$assetId": {
+            ".validate": "newData.hasChildren(['id', 'name', 'category', 'totalQuantity']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 200 && (!newData.hasChild('location') || (newData.child('location').isString() && newData.child('location').val().length <= 120)) && (!newData.hasChild('description') || (newData.child('description').isString() && newData.child('description').val().length <= 500)) && newData.child('totalQuantity').isNumber() && newData.child('totalQuantity').val() >= 1 && (!newData.hasChild('photo') || (newData.child('photo').isString() && newData.child('photo').val().length <= 350000))"
+          }
+        },
+        "teams": {
+          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true))",
+          "$teamId": {
+            ".validate": "newData.hasChildren(['id', 'name', 'color']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 120"
+          }
+        },
+        "checkouts": {
+          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true) || (auth.token.email === 'member@workshop.local' && root.child('rooms').child($roomCode).child('settings/allowMemberCheckout').val() !== false))",
+          "$coId": {
+            ".validate": "newData.hasChildren(['id', 'assetId', 'assetName', 'teamId', 'memberId', 'quantity', 'checkoutDate', 'dueDate']) && newData.child('quantity').isNumber() && newData.child('quantity').val() >= 1"
+          }
+        },
+        "trash": {
+          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true))",
+          "$trashId": {
+            ".validate": "newData.hasChildren(['id', 'name', 'deletedAt'])"
+          }
+        },
+        "logs": {
+          ".write": "auth != null",
+          "$logId": {
+            ".validate": "newData.hasChildren(['id', 'action', 'role', 'timestamp']) && newData.child('action').isString() && newData.child('action').val().length <= 60"
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

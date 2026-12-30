@@ -1,44 +1,75 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Users, Package, ChevronRight, Sparkles, Factory } from 'lucide-react';
+import { Plus, Trash2, Cloud, Upload, Globe, Sun, Moon, Shield } from 'lucide-react';
 import { Btn, Input } from './UI';
+import { CategoryIllustration } from './Illustrations';
 import { genId, TEAM_COLORS, WORKSHOP_COLORS, SEED_CATEGORIES } from '../helpers';
 
-const FirstRunWizard = ({ onComplete, t }) => {
+const HERO_ART = `${import.meta.env.BASE_URL}illustrations/workbench-hero.webp`;
+const BRAND_CREST = `${import.meta.env.BASE_URL}illustrations/brand-crest.webp`;
+
+const FirstRunWizard = ({
+  onComplete,
+  onJoinRoomCode,
+  onOpenAdmin,
+  onImportJson,
+  syncLoading,
+  t,
+  lang,
+  theme,
+  onToggleLang,
+  onToggleTheme,
+}) => {
   const [step, setStep] = useState(0);
-  const [wizWorkshop, setWizWorkshop] = useState({ name: '', color: '#3b82f6' });
+  const [quickCode, setQuickCode] = useState('');
+  const [wizWorkshop, setWizWorkshop] = useState({ name: '', color: '#f59e0b' });
   const [wizTeams, setWizTeams] = useState([]);
   const [wizAssets, setWizAssets] = useState([]);
   const [teamForm, setTeamForm] = useState({ name: '', color: '#3b82f6' });
   const [memberInputs, setMemberInputs] = useState({});
-  const [assetForm, setAssetForm] = useState({ name: '', category: SEED_CATEGORIES[0]?.id || '', totalQuantity: 1 });
+  const [assetForm, setAssetForm] = useState({ name: '', location: '', category: SEED_CATEGORIES[0]?.id || '', totalQuantity: 1 });
 
   const addTeam = () => {
     if (!teamForm.name.trim()) return;
     const newTeam = { id: genId(), name: teamForm.name.trim(), color: teamForm.color, members: [] };
-    setWizTeams(p => [...p, newTeam]);
-    setTeamForm({ name: '', color: TEAM_COLORS[Math.floor(Math.random() * TEAM_COLORS.length)] });
+    setWizTeams((p) => [...p, newTeam]);
+    setTeamForm({ name: '', color: TEAM_COLORS[(wizTeams.length + 1) % TEAM_COLORS.length] });
   };
 
-  const removeTeam = (id) => setWizTeams(p => p.filter(t2 => t2.id !== id));
+  const removeTeam = (id) => setWizTeams((p) => p.filter((t2) => t2.id !== id));
 
   const addMember = (teamId) => {
     const name = (memberInputs[teamId] || '').trim();
     if (!name) return;
-    setWizTeams(p => p.map(t2 => t2.id === teamId ? { ...t2, members: [...t2.members, { id: genId(), name }] } : t2));
-    setMemberInputs(p => ({ ...p, [teamId]: '' }));
+    setWizTeams((p) =>
+      p.map((t2) => (t2.id === teamId ? { ...t2, members: [...t2.members, { id: genId(), name }] } : t2))
+    );
+    setMemberInputs((p) => ({ ...p, [teamId]: '' }));
   };
 
   const removeMember = (teamId, memberId) => {
-    setWizTeams(p => p.map(t2 => t2.id === teamId ? { ...t2, members: t2.members.filter(m => m.id !== memberId) } : t2));
+    setWizTeams((p) =>
+      p.map((t2) => (t2.id === teamId ? { ...t2, members: t2.members.filter((m) => m.id !== memberId) } : t2))
+    );
   };
 
   const addAsset = () => {
     if (!assetForm.name.trim()) return;
-    setWizAssets(p => [...p, { id: genId(), name: assetForm.name.trim(), category: assetForm.category, description: '', totalQuantity: assetForm.totalQuantity, createdAt: new Date().toISOString() }]);
-    setAssetForm({ name: '', category: SEED_CATEGORIES[0]?.id || '', totalQuantity: 1 });
+    setWizAssets((p) => [
+      ...p,
+      {
+        id: genId(),
+        name: assetForm.name.trim(),
+        category: assetForm.category,
+        location: assetForm.location.trim(),
+        description: '',
+        totalQuantity: assetForm.totalQuantity,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    setAssetForm({ name: '', location: '', category: SEED_CATEGORIES[0]?.id || '', totalQuantity: 1 });
   };
 
-  const removeAsset = (id) => setWizAssets(p => p.filter(a => a.id !== id));
+  const removeAsset = (id) => setWizAssets((p) => p.filter((a) => a.id !== id));
 
   const finish = () => {
     const wsName = wizWorkshop.name.trim() || t('defaultWorkshop');
@@ -47,131 +78,304 @@ const FirstRunWizard = ({ onComplete, t }) => {
   };
 
   const skip = () => {
-    const workshop = { id: genId(), name: t('defaultWorkshop'), color: '#3b82f6', createdAt: new Date().toISOString() };
+    const workshop = { id: genId(), name: t('defaultWorkshop'), color: '#f59e0b', createdAt: new Date().toISOString() };
     onComplete({ workshop, teams: [], assets: [], categories: SEED_CATEGORIES });
   };
 
   const totalMembers = wizTeams.reduce((s, t2) => s + t2.members.length, 0);
   const TOTAL_STEPS = 5;
 
-  // Step 0: Welcome
   if (step === 0) {
     return (
-      <div className="min-h-screen bg-app flex items-center justify-center p-6">
-        <div className="max-w-md w-full text-center space-y-8" style={{animation: 'fadeIn 0.5s ease'}}>
-          <div className="w-20 h-20 bg-blue-600/20 rounded-3xl flex items-center justify-center mx-auto">
-            <Sparkles size={40} className="text-blue-400" />
-          </div>
-          <div>
-            <h1 className="text-3xl font-bold text-heading mb-3">{t('welcomeTitle')}</h1>
-            <p className="text-muted text-base">{t('welcomeSubtitle')}</p>
-          </div>
-          <div className="space-y-3">
-            <Btn className="w-full !py-3.5 !text-base" onClick={() => setStep(1)}>{t('getStarted')}</Btn>
-            <button onClick={skip} className="text-sm text-muted hover:text-heading transition-colors">{t('skipSetup')}</button>
+      <div className="min-h-screen flex flex-col p-4 sm:p-6">
+        <div className="h-1 fixed top-0 left-0 right-0 bg-gradient-to-r from-amber-500 via-teal-400 to-indigo-500 z-50" />
+
+        <div className="flex justify-end gap-2 max-w-4xl w-full mx-auto pt-1">
+          {onOpenAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border text-xs font-bold text-amber-500 hover:bg-amber-500/10 transition-colors"
+            >
+              <Shield size={14} />
+              <span>{t('roleAdmin')}</span>
+            </button>
+          )}
+          {onToggleLang && (
+            <button
+              type="button"
+              onClick={onToggleLang}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border text-xs font-bold text-muted hover:text-heading transition-colors"
+            >
+              <Globe size={14} className="text-teal-500" />
+              <span>{lang === 'en' ? 'TR' : 'EN'}</span>
+            </button>
+          )}
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="p-2 rounded-xl bg-card border text-amber-500 hover:scale-105 transition-all"
+              title={t('theme')}
+            >
+              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} className="text-indigo-500" />}
+            </button>
+          )}
+        </div>
+
+        <div className="flex-1 flex items-center justify-center py-6">
+          <div
+            className="max-w-xl w-full bg-card rounded-3xl border overflow-hidden shadow-2xl"
+            style={{ animation: 'fadeIn 0.4s ease' }}
+          >
+            {/* Illustrated Workbench Artwork Header */}
+            <div className="relative h-52 sm:h-60 bg-[#0e1627] overflow-hidden border-b border-themed">
+              <img src={HERO_ART} alt="Makerspace Workbench" className="w-full h-full object-cover" />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent" />
+              <div className="absolute bottom-4 left-5 flex items-center gap-3">
+                <img
+                  src={BRAND_CREST}
+                  alt=""
+                  className="w-14 h-14 rounded-2xl border-2 border-amber-400/60 shadow-xl bg-[#0d1526]"
+                />
+                <div className="text-left">
+                  <span className="text-[10px] font-mono-tech font-bold uppercase tracking-widest px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-300 border border-amber-400/30">
+                    MAKERSPACE · INVENTORY
+                  </span>
+                  <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight mt-1">
+                    {t('welcomeTitle')}
+                  </h1>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-5 text-center">
+              <p className="text-body text-sm leading-relaxed">{t('welcomeSubtitle')}</p>
+
+              {/* Direct 1-Step Room Join (leaves Local State clean so exiting resets the PC!) */}
+              {onJoinRoomCode && (
+                <div className="bg-surface-tinted rounded-2xl p-4 border space-y-2.5 text-left">
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-teal-500 flex items-center gap-1.5">
+                    <Cloud size={14} />
+                    {t('joinWithRoomCode')}
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      value={quickCode}
+                      onChange={(e) => setQuickCode(e.target.value.toUpperCase())}
+                      onKeyDown={(e) => e.key === 'Enter' && onJoinRoomCode(quickCode)}
+                      placeholder={t('enterRoomCode')}
+                      maxLength={8}
+                      className="flex-1 px-3 py-2.5 rounded-xl bg-input border text-sm text-center font-mono-tech font-bold tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                    <Btn
+                      variant="teal"
+                      onClick={() => onJoinRoomCode(quickCode)}
+                      disabled={syncLoading || quickCode.trim().length < 4}
+                    >
+                      {syncLoading ? '...' : t('joinRoom')}
+                    </Btn>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <Btn className="w-full" onClick={() => setStep(1)}>
+                    {t('getStarted')}
+                  </Btn>
+                  {onImportJson && (
+                    <button
+                      type="button"
+                      onClick={onImportJson}
+                      className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-500/12 border border-indigo-500/30 text-xs font-bold text-indigo-500 hover:bg-indigo-500/20 transition-colors"
+                    >
+                      <Upload size={15} />
+                      {t('importData')}
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={skip}
+                  className="text-xs font-semibold text-muted hover:text-heading transition-colors pt-1 inline-block"
+                >
+                  {t('skipSetup')}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
-  // Step 1: Name Your Workshop (NEW)
   if (step === 1) {
     return (
-      <div className="min-h-screen bg-app p-6 pb-24">
-        <div className="max-w-md mx-auto space-y-6" style={{animation: 'fadeIn 0.3s ease'}}>
-          <div className="flex items-center gap-2 mb-2">{Array.from({length: TOTAL_STEPS}, (_, i) => (<div key={i} className={`h-1.5 flex-1 rounded-full transition-colors ${i < 1 ? 'bg-blue-500' : 'bg-card'}`} />))}</div>
-          <div className="w-16 h-16 bg-blue-600/20 rounded-2xl flex items-center justify-center">
-            <Factory size={32} className="text-blue-400" />
+      <div className="min-h-screen p-6 pb-24">
+        <div className="max-w-md mx-auto space-y-6" style={{ animation: 'fadeIn 0.25s ease' }}>
+          <div className="flex items-center gap-2 mb-2">
+            {Array.from({ length: TOTAL_STEPS }, (_, i) => (
+              <div key={i} className={`h-2 flex-1 rounded-full ${i < 1 ? 'bg-gradient-to-r from-amber-500 to-teal-400' : 'bg-card'}`} />
+            ))}
           </div>
-          <h2 className="text-2xl font-bold text-heading">{t('workshopName')}</h2>
-          <p className="text-sm text-muted">{t('welcomeSubtitle')}</p>
+          <img src={BRAND_CREST} alt="" className="w-16 h-16 rounded-2xl border border-amber-500/40 shadow-lg" />
+          <h2 className="text-2xl font-extrabold text-heading">{t('workshopName')}</h2>
 
           <div className="space-y-4">
-            <Input label={t('workshopName')} value={wizWorkshop.name} onChange={e => setWizWorkshop(p => ({ ...p, name: e.target.value }))} placeholder={t('defaultWorkshop')} />
-            <div className="space-y-1">
-              <label className="text-sm font-medium text-body">{t('workshopColor')}</label>
+            <Input
+              label={t('workshopName')}
+              value={wizWorkshop.name}
+              onChange={(e) => setWizWorkshop((p) => ({ ...p, name: e.target.value }))}
+              placeholder={t('defaultWorkshop')}
+              autoFocus
+            />
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-muted">
+                {t('workshopColor')}
+              </label>
               <div className="flex gap-2 flex-wrap">
-                {WORKSHOP_COLORS.map(clr => (<button key={clr} onClick={() => setWizWorkshop(p => ({ ...p, color: clr }))} className={`w-8 h-8 rounded-full border-2 transition-transform ${wizWorkshop.color === clr ? 'border-blue-400 scale-110' : 'border-transparent'}`} style={{ backgroundColor: clr }} />))}
+                {WORKSHOP_COLORS.map((clr) => (
+                  <button
+                    key={clr}
+                    type="button"
+                    onClick={() => setWizWorkshop((p) => ({ ...p, color: clr }))}
+                    className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                      wizWorkshop.color === clr ? 'border-amber-400 scale-110' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: clr }}
+                  />
+                ))}
               </div>
             </div>
           </div>
 
           <div className="flex gap-3 pt-4">
-            <Btn variant="secondary" className="flex-1" onClick={() => setStep(0)}>{t('back')}</Btn>
-            <Btn className="flex-1" onClick={() => setStep(2)}>{t('next')}</Btn>
+            <Btn variant="secondary" className="flex-1" onClick={() => setStep(0)}>
+              {t('back')}
+            </Btn>
+            <Btn className="flex-1" onClick={() => setStep(2)}>
+              {t('next')}
+            </Btn>
           </div>
         </div>
       </div>
     );
   }
 
-  // Step 2: Add Teams
   if (step === 2) {
     return (
-      <div className="min-h-screen bg-app p-6 pb-24">
-        <div className="max-w-md mx-auto space-y-6" style={{animation: 'fadeIn 0.3s ease'}}>
-          <div className="flex items-center gap-2 mb-2">{Array.from({length: TOTAL_STEPS}, (_, i) => (<div key={i} className={`h-1.5 flex-1 rounded-full transition-colors ${i < 2 ? 'bg-blue-500' : 'bg-card'}`} />))}</div>
-          <h2 className="text-2xl font-bold text-heading">{t('setupTeams')}</h2>
+      <div className="min-h-screen p-6 pb-24">
+        <div className="max-w-md mx-auto space-y-6" style={{ animation: 'fadeIn 0.25s ease' }}>
+          <div className="flex items-center gap-2 mb-2">
+            {Array.from({ length: TOTAL_STEPS }, (_, i) => (
+              <div key={i} className={`h-2 flex-1 rounded-full ${i < 2 ? 'bg-gradient-to-r from-amber-500 to-teal-400' : 'bg-card'}`} />
+            ))}
+          </div>
+          <h2 className="text-2xl font-extrabold text-heading">{t('setupTeams')}</h2>
 
           <div className="space-y-3">
-            <Input label={t('teamName')} value={teamForm.name} onChange={e => setTeamForm(p => ({ ...p, name: e.target.value }))} onKeyDown={e => e.key === 'Enter' && addTeam()} />
-            <div className="space-y-1">
-              <label className="text-sm font-medium text-body">{t('teamColor')}</label>
-              <div className="flex gap-2 flex-wrap">{TEAM_COLORS.map(clr => (<button key={clr} onClick={() => setTeamForm(p => ({ ...p, color: clr }))} className={`w-8 h-8 rounded-full border-2 transition-transform ${teamForm.color === clr ? 'border-blue-400 scale-110' : 'border-transparent'}`} style={{ backgroundColor: clr }} />))}</div>
+            <Input
+              label={t('teamName')}
+              value={teamForm.name}
+              onChange={(e) => setTeamForm((p) => ({ ...p, name: e.target.value }))}
+              onKeyDown={(e) => e.key === 'Enter' && addTeam()}
+            />
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-muted">{t('teamColor')}</label>
+              <div className="flex gap-2 flex-wrap">
+                {TEAM_COLORS.map((clr) => (
+                  <button
+                    key={clr}
+                    type="button"
+                    onClick={() => setTeamForm((p) => ({ ...p, color: clr }))}
+                    className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                      teamForm.color === clr ? 'border-amber-400 scale-110' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: clr }}
+                  />
+                ))}
+              </div>
             </div>
-            <Btn variant="secondary" className="w-full" onClick={addTeam}><Plus size={16} />{t('addTeam')}</Btn>
+            <Btn variant="secondary" className="w-full" onClick={addTeam}>
+              <Plus size={16} />
+              {t('addTeam')}
+            </Btn>
           </div>
 
           {wizTeams.length > 0 && (
             <div className="space-y-2">
-              {wizTeams.map(tm => (
+              {wizTeams.map((tm) => (
                 <div key={tm.id} className="bg-card-alt rounded-xl p-3 border flex items-center gap-3">
                   <div className="w-4 h-4 rounded-full shrink-0" style={{ backgroundColor: tm.color }} />
-                  <span className="flex-1 text-sm text-heading font-medium">{tm.name}</span>
-                  <button onClick={() => removeTeam(tm.id)} className="p-1 text-muted hover:text-red-400"><Trash2 size={14} /></button>
+                  <span className="flex-1 text-sm text-heading font-semibold">{tm.name}</span>
+                  <button type="button" onClick={() => removeTeam(tm.id)} className="p-1 text-muted hover:text-rose-500">
+                    <Trash2 size={14} />
+                  </button>
                 </div>
               ))}
             </div>
           )}
 
           <div className="flex gap-3 pt-4">
-            <Btn variant="secondary" className="flex-1" onClick={() => setStep(1)}>{t('back')}</Btn>
-            <Btn className="flex-1" onClick={() => setStep(3)}>{t('next')}</Btn>
+            <Btn variant="secondary" className="flex-1" onClick={() => setStep(1)}>
+              {t('back')}
+            </Btn>
+            <Btn className="flex-1" onClick={() => setStep(3)}>
+              {t('next')}
+            </Btn>
           </div>
         </div>
       </div>
     );
   }
 
-  // Step 3: Add Members
   if (step === 3) {
     return (
-      <div className="min-h-screen bg-app p-6 pb-24">
-        <div className="max-w-md mx-auto space-y-6" style={{animation: 'fadeIn 0.3s ease'}}>
-          <div className="flex items-center gap-2 mb-2">{Array.from({length: TOTAL_STEPS}, (_, i) => (<div key={i} className={`h-1.5 flex-1 rounded-full transition-colors ${i < 3 ? 'bg-blue-500' : 'bg-card'}`} />))}</div>
-          <h2 className="text-2xl font-bold text-heading">{t('setupPeople')}</h2>
+      <div className="min-h-screen p-6 pb-24">
+        <div className="max-w-md mx-auto space-y-6" style={{ animation: 'fadeIn 0.25s ease' }}>
+          <div className="flex items-center gap-2 mb-2">
+            {Array.from({ length: TOTAL_STEPS }, (_, i) => (
+              <div key={i} className={`h-2 flex-1 rounded-full ${i < 3 ? 'bg-gradient-to-r from-amber-500 to-teal-400' : 'bg-card'}`} />
+            ))}
+          </div>
+          <h2 className="text-2xl font-extrabold text-heading">{t('setupPeople')}</h2>
 
           {wizTeams.length === 0 ? (
             <p className="text-muted text-sm">{t('noTeamsYet')}</p>
           ) : (
             <div className="space-y-4">
-              {wizTeams.map(tm => (
+              {wizTeams.map((tm) => (
                 <div key={tm.id} className="bg-card rounded-2xl p-4 border space-y-3">
                   <div className="flex items-center gap-2">
                     <div className="w-3 h-3 rounded-full" style={{ backgroundColor: tm.color }} />
-                    <span className="font-semibold text-heading text-sm">{tm.name}</span>
-                    <span className="text-xs text-muted">({tm.members.length})</span>
+                    <span className="font-bold text-heading text-sm">{tm.name}</span>
+                    <span className="text-xs font-mono-tech text-muted">({tm.members.length})</span>
                   </div>
-                  {tm.members.map(m => (
+                  {tm.members.map((m) => (
                     <div key={m.id} className="flex items-center gap-2 ml-5">
                       <span className="text-sm text-body flex-1">{m.name}</span>
-                      <button onClick={() => removeMember(tm.id, m.id)} className="text-muted hover:text-red-400"><Trash2 size={12} /></button>
+                      <button
+                        type="button"
+                        onClick={() => removeMember(tm.id, m.id)}
+                        className="text-muted hover:text-rose-500"
+                      >
+                        <Trash2 size={12} />
+                      </button>
                     </div>
                   ))}
                   <div className="flex gap-2">
-                    <input value={memberInputs[tm.id] || ''} onChange={e => setMemberInputs(p => ({ ...p, [tm.id]: e.target.value }))} onKeyDown={e => e.key === 'Enter' && addMember(tm.id)} placeholder={t('memberName')} className="flex-1 px-3 py-2 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                    <Btn onClick={() => addMember(tm.id)}><Plus size={16} /></Btn>
+                    <input
+                      value={memberInputs[tm.id] || ''}
+                      onChange={(e) => setMemberInputs((p) => ({ ...p, [tm.id]: e.target.value }))}
+                      onKeyDown={(e) => e.key === 'Enter' && addMember(tm.id)}
+                      placeholder={t('memberName')}
+                      className="flex-1 px-3 py-2 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <Btn onClick={() => addMember(tm.id)}>
+                      <Plus size={16} />
+                    </Btn>
                   </div>
                 </div>
               ))}
@@ -179,76 +383,138 @@ const FirstRunWizard = ({ onComplete, t }) => {
           )}
 
           <div className="flex gap-3 pt-4">
-            <Btn variant="secondary" className="flex-1" onClick={() => setStep(2)}>{t('back')}</Btn>
-            <Btn className="flex-1" onClick={() => setStep(4)}>{t('next')}</Btn>
+            <Btn variant="secondary" className="flex-1" onClick={() => setStep(2)}>
+              {t('back')}
+            </Btn>
+            <Btn className="flex-1" onClick={() => setStep(4)}>
+              {t('next')}
+            </Btn>
           </div>
         </div>
       </div>
     );
   }
 
-  // Step 4: Add Items
   if (step === 4) {
     return (
-      <div className="min-h-screen bg-app p-6 pb-24">
-        <div className="max-w-md mx-auto space-y-6" style={{animation: 'fadeIn 0.3s ease'}}>
-          <div className="flex items-center gap-2 mb-2">{Array.from({length: TOTAL_STEPS}, (_, i) => (<div key={i} className={`h-1.5 flex-1 rounded-full transition-colors ${i < 4 ? 'bg-blue-500' : 'bg-card'}`} />))}</div>
-          <h2 className="text-2xl font-bold text-heading">{t('setupItems')}</h2>
+      <div className="min-h-screen p-6 pb-24">
+        <div className="max-w-md mx-auto space-y-6" style={{ animation: 'fadeIn 0.25s ease' }}>
+          <div className="flex items-center gap-2 mb-2">
+            {Array.from({ length: TOTAL_STEPS }, (_, i) => (
+              <div key={i} className={`h-2 flex-1 rounded-full ${i < 4 ? 'bg-gradient-to-r from-amber-500 to-teal-400' : 'bg-card'}`} />
+            ))}
+          </div>
+          <h2 className="text-2xl font-extrabold text-heading">{t('setupItems')}</h2>
 
           <div className="space-y-3">
-            <Input label={t('assetName')} value={assetForm.name} onChange={e => setAssetForm(p => ({ ...p, name: e.target.value }))} onKeyDown={e => e.key === 'Enter' && addAsset()} />
-            <div className="space-y-1">
-              <label className="text-sm font-medium text-body">{t('category')}</label>
-              <select value={assetForm.category} onChange={e => setAssetForm(p => ({ ...p, category: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                {SEED_CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <Input
+              label={t('assetName')}
+              value={assetForm.name}
+              onChange={(e) => setAssetForm((p) => ({ ...p, name: e.target.value }))}
+              onKeyDown={(e) => e.key === 'Enter' && addAsset()}
+            />
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-muted">{t('category')}</label>
+              <select
+                value={assetForm.category}
+                onChange={(e) => setAssetForm((p) => ({ ...p, category: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+              >
+                {SEED_CATEGORIES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
               </select>
             </div>
-            <Input label={t('quantity')} type="number" min="1" value={assetForm.totalQuantity} onChange={e => setAssetForm(p => ({ ...p, totalQuantity: parseInt(e.target.value) || 1 }))} />
-            <Btn variant="secondary" className="w-full" onClick={addAsset}><Plus size={16} />{t('addAsset')}</Btn>
+            <Input
+              label={t('locationLabel')}
+              placeholder={t('locationPlaceholder')}
+              value={assetForm.location}
+              onChange={(e) => setAssetForm((p) => ({ ...p, location: e.target.value }))}
+            />
+            <Input
+              label={t('quantity')}
+              type="number"
+              min="1"
+              value={assetForm.totalQuantity}
+              onChange={(e) => setAssetForm((p) => ({ ...p, totalQuantity: parseInt(e.target.value, 10) || 1 }))}
+            />
+            <Btn variant="secondary" className="w-full" onClick={addAsset}>
+              <Plus size={16} />
+              {t('addAsset')}
+            </Btn>
           </div>
 
           {wizAssets.length > 0 && (
             <div className="space-y-2">
-              {wizAssets.map(a => (
-                <div key={a.id} className="bg-card-alt rounded-xl p-3 border flex items-center gap-3">
-                  <Package size={16} className="text-muted shrink-0" />
-                  <span className="flex-1 text-sm text-heading font-medium">{a.name} <span className="text-muted">×{a.totalQuantity}</span></span>
-                  <button onClick={() => removeAsset(a.id)} className="p-1 text-muted hover:text-red-400"><Trash2 size={14} /></button>
-                </div>
-              ))}
+              {wizAssets.map((a) => {
+                const cat = SEED_CATEGORIES.find((c) => c.id === a.category);
+                return (
+                  <div key={a.id} className="bg-card-alt rounded-xl p-3 border flex items-center gap-3">
+                    <CategoryIllustration category={cat} size={28} />
+                    <span className="flex-1 text-sm text-heading font-semibold">
+                      {a.name} <span className="text-muted font-mono-tech">×{a.totalQuantity}</span>
+                    </span>
+                    <button type="button" onClick={() => removeAsset(a.id)} className="p-1 text-muted hover:text-rose-500">
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
 
           <div className="flex gap-3 pt-4">
-            <Btn variant="secondary" className="flex-1" onClick={() => setStep(3)}>{t('back')}</Btn>
-            <Btn className="flex-1" onClick={() => setStep(5)}>{t('next')}</Btn>
+            <Btn variant="secondary" className="flex-1" onClick={() => setStep(3)}>
+              {t('back')}
+            </Btn>
+            <Btn className="flex-1" onClick={() => setStep(5)}>
+              {t('next')}
+            </Btn>
           </div>
         </div>
       </div>
     );
   }
 
-  // Step 5: Summary
   const wsName = wizWorkshop.name.trim() || t('defaultWorkshop');
   return (
-    <div className="min-h-screen bg-app flex items-center justify-center p-6">
-      <div className="max-w-md w-full text-center space-y-8" style={{animation: 'fadeIn 0.5s ease'}}>
-        <div className="w-20 h-20 bg-emerald-600/20 rounded-3xl flex items-center justify-center mx-auto">
-          <Sparkles size={40} className="text-emerald-400" />
-        </div>
+    <div className="min-h-screen flex items-center justify-center p-6">
+      <div className="max-w-md w-full bg-card rounded-3xl border p-7 text-center space-y-6 shadow-2xl" style={{ animation: 'fadeIn 0.4s ease' }}>
+        <img src={BRAND_CREST} alt="" className="w-20 h-20 rounded-3xl border-2 border-emerald-400/50 mx-auto shadow-lg" />
         <div>
-          <h1 className="text-3xl font-bold text-heading mb-3">{t('setupDone')}</h1>
-          <p className="text-muted text-base mb-2">{t('setupSummary')}</p>
-          <p className="text-sm font-medium" style={{ color: wizWorkshop.color }}>{t('workshop')}: {wsName}</p>
+          <h1 className="text-3xl font-extrabold text-heading mb-2">{t('setupDone')}</h1>
+          <p className="text-muted text-sm mb-2">{t('setupSummary')}</p>
+          <p className="text-sm font-bold" style={{ color: wizWorkshop.color }}>
+            {t('workshop')}: {wsName}
+          </p>
         </div>
-        <div className="flex justify-center gap-6 text-sm">
-          <div><p className="text-2xl font-bold text-blue-400">{wizTeams.length}</p><p className="text-muted">{t('teamsCount')}</p></div>
-          <div><p className="text-2xl font-bold text-emerald-400">{totalMembers}</p><p className="text-muted">{t('membersCount')}</p></div>
-          <div><p className="text-2xl font-bold text-amber-400">{wizAssets.length}</p><p className="text-muted">{t('itemsCount')}</p></div>
+        <div className="grid grid-cols-3 gap-3 text-sm bg-surface-tinted p-4 rounded-2xl border">
+          <div>
+            <p className="text-2xl font-extrabold font-mono-tech text-sky-500">{wizTeams.length}</p>
+            <p className="text-xs text-muted">{t('teamsCount')}</p>
+          </div>
+          <div>
+            <p className="text-2xl font-extrabold font-mono-tech text-emerald-500">{totalMembers}</p>
+            <p className="text-xs text-muted">{t('membersCount')}</p>
+          </div>
+          <div>
+            <p className="text-2xl font-extrabold font-mono-tech text-amber-500">{wizAssets.length}</p>
+            <p className="text-xs text-muted">{t('itemsCount')}</p>
+          </div>
         </div>
         <div className="space-y-3">
-          <Btn className="w-full !py-3.5 !text-base" onClick={finish}>{t('letsGo')}</Btn>
-          <button onClick={() => setStep(4)} className="text-sm text-muted hover:text-heading transition-colors">{t('back')}</button>
+          <Btn className="w-full !py-3.5 !text-base" onClick={finish}>
+            {t('letsGo')}
+          </Btn>
+          <button
+            type="button"
+            onClick={() => setStep(4)}
+            className="text-sm font-semibold text-muted hover:text-heading transition-colors"
+          >
+            {t('back')}
+          </button>
         </div>
       </div>
     </div>

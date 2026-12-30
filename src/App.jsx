@@ -1,8 +1,19 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Home, Package, ClipboardList, Users, Clock, Sun, Moon, Globe, Download, Upload, RotateCcw, Settings, X, Cloud, CloudOff, Wifi, WifiOff, Link, Unlink, Copy, Database } from 'lucide-react';
+import {
+  Sun, Moon, Globe, Download, Upload, RotateCcw, Settings,
+  Cloud, CloudOff, WifiOff, Link, Unlink, Copy, Database, Lock, Share2, Shield, KeyRound, RefreshCw
+} from 'lucide-react';
 import translations from './i18n';
-import { LS, SEED_CATEGORIES, DATA_VERSION, migrateToV2, makeDefaultWorkshop } from './helpers';
-import { Toast, ConfirmDialog, Modal, Btn, Input } from './components/UI';
+import {
+  LS,
+  DATA_VERSION,
+  loadIsolatedLocalState,
+  makeDefaultWorkshop,
+  parseAndSanitizeImport,
+  isCheckoutOverdue,
+} from './helpers';
+import { Toast, ConfirmDialog, Modal, Btn, Badge } from './components/UI';
+import { NavIllustration } from './components/Illustrations';
 import DashboardScreen from './components/Dashboard';
 import AssetsScreen from './components/Assets';
 import CheckoutScreen from './components/Checkout';
@@ -13,141 +24,294 @@ import WorkshopSwitcher from './components/WorkshopSwitcher';
 import AdminPanel from './components/AdminPanel';
 import useFirebaseSync from './useFirebaseSync';
 
-const LS_KEYS = ['workshop_assets', 'workshop_categories', 'workshop_teams', 'workshop_checkouts', 'workshop_lang', 'workshop_theme', 'workshop_setup_complete', 'workshop_workshops', 'workshop_active_workshop', 'workshop_data_version', 'workshop_room_code'];
+const BRAND_CREST = `${import.meta.env.BASE_URL}illustrations/brand-crest.webp`;
+
+const LOCAL_LS_KEYS = [
+  'workshop_local_workshops',
+  'workshop_local_active_workshop',
+  'workshop_local_assets',
+  'workshop_local_categories',
+  'workshop_local_teams',
+  'workshop_local_checkouts',
+  'workshop_local_setup_complete',
+  'workshop_local_migrated_v3',
+];
+
+const VALID_TABS = new Set(['dashboard', 'assets', 'checkout', 'teams', 'history']);
 
 const App = () => {
-  const [lang, setLang] = useState(() => LS.get('workshop_lang', 'en'));
+  const [lang, setLang] = useState(() =>
+    LS.get('workshop_lang', typeof navigator !== 'undefined' && navigator.language?.startsWith('tr') ? 'tr' : 'en')
+  );
   const [theme, setTheme] = useState(() => LS.get('workshop_theme', 'dark'));
-  const [tab, setTab] = useState('dashboard');
+  const [tab, setTab] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlTab = params.get('tab');
+    return VALID_TABS.has(urlTab) ? urlTab : 'dashboard';
+  });
   const [toast, setToast] = useState(null);
-  const [setupDone, setSetupDone] = useState(() => LS.get('workshop_setup_complete', false));
+  const toastTimerRef = useRef(null);
+
   const [showSettings, setShowSettings] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [showAdmin, setShowAdmin] = useState(false);
+
   const [joinCode, setJoinCode] = useState('');
   const [syncLoading, setSyncLoading] = useState(false);
-  const [roomPassword, setRoomPassword] = useState('');
+  const [selectedLoginRole, setSelectedLoginRole] = useState('leader'); // 'leader' | 'admin'
+  const [rolePasswordInput, setRolePasswordInput] = useState('');
+
+  const [quickCheckoutAsset, setQuickCheckoutAsset] = useState(null);
+  const [jumpCategoryId, setJumpCategoryId] = useState(null);
+
   const importRef = useRef(null);
+  const settingsRef = useRef(null);
 
-  // Multi-workshop state
-  const [workshops, setWorkshops] = useState(() => LS.get('workshop_workshops', []));
-  const [activeWorkshopId, setActiveWorkshopId] = useState(() => LS.get('workshop_active_workshop', null));
+  // Isolated Local Workspace State (persisted ONLY under `workshop_local_*`, untouched by cloud rooms)
+  const initialLocal = useMemo(() => loadIsolatedLocalState(lang), []);
+  const [localSetupDone, setLocalSetupDone] = useState(initialLocal.setupDone);
+  const [localWorkshops, setLocalWorkshops] = useState(initialLocal.workshops);
+  const [localActiveWorkshopId, setLocalActiveWorkshopId] = useState(initialLocal.activeWorkshopId);
+  const [localAssets, setLocalAssets] = useState(initialLocal.assets);
+  const [localCategories, setLocalCategories] = useState(initialLocal.categories);
+  const [localTeams, setLocalTeams] = useState(initialLocal.teams);
+  const [localCheckouts, setLocalCheckouts] = useState(initialLocal.checkouts);
 
-  const [assets, setAssets] = useState(() => LS.get('workshop_assets', []));
-  const [categories, setCategories] = useState(() => LS.get('workshop_categories', []));
-  const [teams, setTeams] = useState(() => LS.get('workshop_teams', []));
-  const [checkouts, setCheckouts] = useState(() => LS.get('workshop_checkouts', []));
+  const t = useCallback(
+    (key) => translations[lang]?.[key] || translations.en[key] || key,
+    [lang]
+  );
 
-  // Firebase sync hook
-  const {
-    roomCode, isOnline, syncStatus, syncEnabled,
-    createRoom, joinRoom, disconnect, verifyMasterPassword, canWrite,
-    isAuthenticated
-  } = useFirebaseSync({
-    workshops, setWorkshops,
-    assets, setAssets,
-    categories, setCategories,
-    teams, setTeams,
-    checkouts, setCheckouts,
-  });
-
-  // Run v1→v2 migration on mount
-  useEffect(() => {
-    if (LS.get('workshop_data_version', 0) < DATA_VERSION && LS.get('workshop_setup_complete', false)) {
-      const ws = migrateToV2(lang);
-      if (ws) {
-        setWorkshops(LS.get('workshop_workshops', []));
-        setActiveWorkshopId(LS.get('workshop_active_workshop', null));
-        setAssets(LS.get('workshop_assets', []));
-        setCategories(LS.get('workshop_categories', []));
-        setCheckouts(LS.get('workshop_checkouts', []));
-      }
-    }
+  const showToast = useCallback((message, type = 'success') => {
+    clearTimeout(toastTimerRef.current);
+    setToast({ message, type });
+    toastTimerRef.current = setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // Auto-correct activeWorkshopId if it no longer exists (e.g. after sync replaces data)
+  // Isolated Cloud Room Sync & 3-Role Auth Hook
+  const {
+    roomCode,
+    roomState,
+    setRoomWorkshops,
+    setRoomActiveWorkshopId,
+    setRoomAssets,
+    setRoomCategories,
+    setRoomTeams,
+    setRoomCheckouts,
+    setRoomTrash,
+    logRoomActivity,
+    isOnline,
+    syncStatus,
+    syncEnabled,
+    role,
+    permissions,
+    createRoom,
+    joinRoom,
+    leaveRoom,
+    signInAsRole,
+    lockRole,
+    setLeaderPassword,
+    changeAdminPassword,
+    updateRoomMemberCheckoutSetting,
+  } = useFirebaseSync({
+    onRoomMissing: () => showToast(t('roomDeletedRemote'), 'error'),
+  });
+
+  // Route active workspace between isolated `roomState` (when in a room) vs `localState` (when offline/local)
+  const workshops = syncEnabled ? roomState.workshops : localWorkshops;
+  const activeWorkshopId = syncEnabled ? roomState.activeWorkshopId : localActiveWorkshopId;
+  const assets = syncEnabled ? roomState.assets : localAssets;
+  const categories = syncEnabled ? roomState.categories : localCategories;
+  const teams = syncEnabled ? roomState.teams : localTeams;
+  const checkouts = syncEnabled ? roomState.checkouts : localCheckouts;
+
+  const setWorkshops = syncEnabled ? setRoomWorkshops : setLocalWorkshops;
+  const setActiveWorkshopId = syncEnabled ? setRoomActiveWorkshopId : setLocalActiveWorkshopId;
+  const setAssets = syncEnabled ? setRoomAssets : setLocalAssets;
+  const setCategories = syncEnabled ? setRoomCategories : setLocalCategories;
+  const setTeams = syncEnabled ? setRoomTeams : setLocalTeams;
+  const setCheckouts = syncEnabled ? setRoomCheckouts : setLocalCheckouts;
+
+  // Persist ONLY isolated local state + UI preferences to localStorage
+  useEffect(() => { LS.set('workshop_local_workshops', localWorkshops); }, [localWorkshops]);
+  useEffect(() => { LS.set('workshop_local_active_workshop', localActiveWorkshopId); }, [localActiveWorkshopId]);
+  useEffect(() => { LS.set('workshop_local_assets', localAssets); }, [localAssets]);
+  useEffect(() => { LS.set('workshop_local_categories', localCategories); }, [localCategories]);
+  useEffect(() => { LS.set('workshop_local_teams', localTeams); }, [localTeams]);
+  useEffect(() => { LS.set('workshop_local_checkouts', localCheckouts); }, [localCheckouts]);
+  useEffect(() => { LS.set('workshop_local_setup_complete', localSetupDone); }, [localSetupDone]);
+  useEffect(() => { LS.set('workshop_lang', lang); document.documentElement.lang = lang; }, [lang]);
+  useEffect(() => { LS.set('workshop_theme', theme); document.documentElement.setAttribute('data-theme', theme); }, [theme]);
+
+  // Auto-correct activeWorkshopId if it no longer exists in active workspace
   useEffect(() => {
-    if (workshops.length > 0 && !workshops.find(w => w.id === activeWorkshopId)) {
+    if (workshops.length > 0 && !workshops.some((w) => w.id === activeWorkshopId)) {
       setActiveWorkshopId(workshops[0].id);
     }
-  }, [workshops, activeWorkshopId]);
+  }, [workshops, activeWorkshopId, setActiveWorkshopId]);
 
-  // Filter data by active workshop
-  const wsAssets = useMemo(() => assets.filter(a => a.workshopId === activeWorkshopId), [assets, activeWorkshopId]);
-  const wsCategories = useMemo(() => categories.filter(c => c.workshopId === activeWorkshopId), [categories, activeWorkshopId]);
-  const wsCheckouts = useMemo(() => checkouts.filter(c => c.workshopId === activeWorkshopId), [checkouts, activeWorkshopId]);
-  const activeWorkshop = useMemo(() => workshops.find(w => w.id === activeWorkshopId), [workshops, activeWorkshopId]);
+  // Handle ?room=CODE direct join links without polluting local state!
+  const handleJoinRoomByCode = useCallback(
+    async (codeToJoin) => {
+      const clean = String(codeToJoin || '').trim();
+      if (!clean) return false;
+      setSyncLoading(true);
+      const result = await joinRoom(clean);
+      setSyncLoading(false);
+      if (result.success) {
+        showToast(`${t('roomJoined')} (${result.code})`);
+        setJoinCode('');
+        return true;
+      }
+      if (result.error === 'not_found') {
+        showToast(t('roomNotFound'), 'error');
+      } else {
+        showToast(result.error, 'error');
+      }
+      return false;
+    },
+    [joinRoom, showToast, t]
+  );
 
-  // Persist state to localStorage (offline cache)
-  useEffect(() => { LS.set('workshop_assets', assets); }, [assets]);
-  useEffect(() => { LS.set('workshop_categories', categories); }, [categories]);
-  useEffect(() => { LS.set('workshop_teams', teams); }, [teams]);
-  useEffect(() => { LS.set('workshop_checkouts', checkouts); }, [checkouts]);
-  useEffect(() => { LS.set('workshop_lang', lang); }, [lang]);
-  useEffect(() => { LS.set('workshop_theme', theme); }, [theme]);
-  useEffect(() => { LS.set('workshop_workshops', workshops); }, [workshops]);
-  useEffect(() => { LS.set('workshop_active_workshop', activeWorkshopId); }, [activeWorkshopId]);
-
-  // Apply theme to document
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-  }, [theme]);
-
-  const t = (key) => translations[lang]?.[key] || translations.en[key] || key;
-  const showToast = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(null), 3000); }, []);
-  const handleReturn = useCallback((co) => {
-    if (!canWrite) { showToast(t('offlineReadOnly')); return; }
-    setCheckouts(p => p.map(c => c.id === co.id ? { ...c, returnedDate: new Date().toISOString(), status: 'returned' } : c));
-    showToast(t('returnSuccess'));
-  }, [showToast, lang, canWrite]);
-
-  const toggleTheme = () => setTheme(p => p === 'dark' ? 'light' : 'dark');
-  const toggleLang = () => setLang(p => p === 'en' ? 'tr' : 'en');
-
-  // Sync actions
-
-  const handleVerifyPassword = async () => {
-    if (!roomPassword.trim()) return;
-    setSyncLoading(true);
-    const valid = await verifyMasterPassword(roomPassword);
-    setSyncLoading(false);
-    if (valid) {
-      setRoomPassword('');
-    } else {
-      showToast(t('wrongPassword'));
+    const params = new URLSearchParams(window.location.search);
+    const urlRoom = params.get('room')?.toUpperCase().trim();
+    if (urlRoom && /^[A-Z0-9]{4,8}$/.test(urlRoom)) {
+      params.delete('room');
+      const cleanQuery = params.toString();
+      const cleanUrl = window.location.pathname + (cleanQuery ? `?${cleanQuery}` : '');
+      window.history.replaceState({}, '', cleanUrl);
+      if (roomCode !== urlRoom) {
+        handleJoinRoomByCode(urlRoom);
+      }
     }
+  }, [roomCode, handleJoinRoomByCode]);
+
+  useEffect(() => {
+    if (!showSettings) return;
+    const onPointerDown = (e) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target)) {
+        setShowSettings(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [showSettings]);
+
+  const wsAssets = useMemo(() => assets.filter((a) => a.workshopId === activeWorkshopId), [assets, activeWorkshopId]);
+  const wsCategories = useMemo(() => categories.filter((c) => c.workshopId === activeWorkshopId), [categories, activeWorkshopId]);
+  const wsCheckouts = useMemo(() => checkouts.filter((c) => c.workshopId === activeWorkshopId), [checkouts, activeWorkshopId]);
+  const activeWorkshop = useMemo(() => workshops.find((w) => w.id === activeWorkshopId), [workshops, activeWorkshopId]);
+  const overdueCount = useMemo(() => wsCheckouts.filter((c) => isCheckoutOverdue(c)).length, [wsCheckouts]);
+
+  const handleReturn = useCallback(
+    (co) => {
+      if (!permissions.canCheckout) {
+        showToast(syncEnabled && !isOnline ? t('offlineReadOnly') : t('memberViewOnlyNotice'), 'error');
+        return;
+      }
+      setCheckouts((p) =>
+        p.map((c) => (c.id === co.id ? { ...c, returnedDate: new Date().toISOString(), status: 'returned' } : c))
+      );
+      if (syncEnabled) {
+        logRoomActivity('checkout_returned', co.assetName, `${co.memberName} (×${co.quantity})`);
+      }
+      showToast(t('returnSuccess'));
+    },
+    [permissions.canCheckout, syncEnabled, isOnline, setCheckouts, logRoomActivity, showToast, t]
+  );
+
+  const handleMoveAssetToTrash = useCallback(
+    (asset) => {
+      if (syncEnabled) {
+        const trashed = { ...asset, deletedAt: new Date().toISOString(), deletedByRole: role || 'leader' };
+        setRoomTrash((prev) => [trashed, ...(prev || [])].slice(0, 50));
+        logRoomActivity('asset_deleted', asset.name, asset.location || '');
+      }
+    },
+    [syncEnabled, role, setRoomTrash, logRoomActivity]
+  );
+
+  const handleRestoreTrashItem = useCallback(
+    (trashedItem) => {
+      if (!syncEnabled || !trashedItem) return;
+      const { deletedAt, deletedByRole, ...restored } = trashedItem;
+      setRoomAssets((prev) => [...prev.filter((a) => a.id !== restored.id), restored]);
+      setRoomTrash((prev) => (prev || []).filter((x) => x.id !== restored.id));
+      logRoomActivity('asset_restored', restored.name, restored.location || '');
+      showToast(t('assetRestored'));
+    },
+    [syncEnabled, setRoomAssets, setRoomTrash, logRoomActivity, showToast, t]
+  );
+
+  const handleQuickCheckout = useCallback((asset) => {
+    setQuickCheckoutAsset(asset);
+    setTab('checkout');
+  }, []);
+
+  const handleJumpToCategory = useCallback((catId) => {
+    setJumpCategoryId(catId);
+    setTab('assets');
+  }, []);
+
+  const toggleTheme = () => setTheme((p) => (p === 'dark' ? 'light' : 'dark'));
+  const toggleLang = () => setLang((p) => (p === 'en' ? 'tr' : 'en'));
+
+  const handleRoleLogin = async () => {
+    if (!rolePasswordInput.trim()) return;
+    setSyncLoading(true);
+    const res = await signInAsRole(selectedLoginRole, rolePasswordInput.trim());
+    setSyncLoading(false);
+    if (res.success) {
+      setRolePasswordInput('');
+      const label = selectedLoginRole === 'admin' ? t('roleAdmin') : t('roleLeader');
+      showToast(`${t('roleUnlockedToast')} ${label}`);
+    } else {
+      showToast(t('wrongPassword'), 'error');
+    }
+  };
+
+  const handleLockRole = async () => {
+    await lockRole();
+    showToast(t('roleLockedToast'), 'info');
   };
 
   const handleCreateRoom = async () => {
+    if (role !== 'admin') {
+      setSelectedLoginRole('admin');
+      setShowSyncModal(true);
+      return;
+    }
     setSyncLoading(true);
-    const result = await createRoom();
+    const seed =
+      localWorkshops.length > 0
+        ? {
+            workshops: localWorkshops,
+            assets: localAssets,
+            categories: localCategories,
+            teams: localTeams,
+            checkouts: localCheckouts,
+          }
+        : {
+            workshops: [makeDefaultWorkshop(t('defaultWorkshop'))],
+            assets: [],
+            categories: [],
+            teams: [],
+            checkouts: [],
+          };
+    const result = await createRoom(seed);
     setSyncLoading(false);
     if (result.success) {
-      showToast(t('roomCreated'));
+      showToast(`${t('roomCreated')} (${result.code})`);
     } else {
-      showToast(result.error);
+      showToast(result.error, 'error');
     }
   };
 
-  const handleJoinRoom = async () => {
-    if (!joinCode.trim()) return;
-    setSyncLoading(true);
-    const result = await joinRoom(joinCode);
-    setSyncLoading(false);
-    if (result.success) {
-      showToast(t('roomJoined'));
-      setJoinCode('');
-    } else if (result.error === 'not_found') {
-      showToast(t('roomNotFound'));
-    } else {
-      showToast(result.error);
-    }
-  };
-
-  const handleDisconnect = () => {
-    disconnect();
-    showToast(t('disconnected'));
+  const handleLeaveRoom = async () => {
+    await leaveRoom(false);
+    showToast(t('disconnected'), 'info');
     setShowSyncModal(false);
   };
 
@@ -157,72 +321,85 @@ const App = () => {
     }
   };
 
-  // Handle wizard completion
-  const handleWizardComplete = (data) => {
-    const ws = data.workshop || makeDefaultWorkshop(t('defaultWorkshop'));
-    setWorkshops([ws]);
-    setActiveWorkshopId(ws.id);
-    setAssets((data.assets || []).map(a => ({ ...a, workshopId: ws.id })));
-    setCategories((data.categories || []).map(c => ({ ...c, workshopId: ws.id })));
-    setTeams(data.teams || []);
-    setCheckouts([]);
-    setSetupDone(true);
-    LS.set('workshop_setup_complete', true);
-    LS.set('workshop_data_version', DATA_VERSION);
+  const handleCopyJoinLink = () => {
+    if (!roomCode) return;
+    const url = `${window.location.origin}${window.location.pathname}?room=${roomCode}`;
+    navigator.clipboard?.writeText(url).then(() => showToast(t('linkCopied'))).catch(() => {});
   };
 
-  // Export data as JSON file
+  const handleWizardComplete = (data) => {
+    const ws = data.workshop || makeDefaultWorkshop(t('defaultWorkshop'));
+    setLocalWorkshops([ws]);
+    setLocalActiveWorkshopId(ws.id);
+    setLocalAssets((data.assets || []).map((a) => ({ ...a, location: a.location || '', workshopId: ws.id })));
+    setLocalCategories((data.categories || []).map((c) => ({ ...c, workshopId: ws.id })));
+    setLocalTeams(data.teams || []);
+    setLocalCheckouts([]);
+    setLocalSetupDone(true);
+  };
+
   const handleExport = () => {
+    if (!permissions.canExport) return;
     const data = {
       version: DATA_VERSION,
       exportDate: new Date().toISOString(),
-      workshops, assets, categories, teams, checkouts,
+      workshops,
+      assets,
+      categories,
+      teams,
+      checkouts,
       activeWorkshopId,
-      settings: { lang, theme }
+      settings: { lang, theme },
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `workshop-backup-${new Date().toISOString().split('T')[0]}.json`;
+    a.download = `workshop-backup-${roomCode || 'local'}-${new Date().toISOString().split('T')[0]}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast(t('exportSuccess'));
     setShowSettings(false);
   };
 
-  // Import data from JSON file
+  // Import JSON into current target (active Room if Admin is in a room, otherwise isolated Local State!)
   const handleImport = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (syncEnabled && !permissions.canImport) {
+      showToast(t('leaderRequiredNotice'), 'error');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const data = JSON.parse(evt.target.result);
-        if (!data.assets || !data.teams) throw new Error('Invalid');
-        setAssets(data.assets);
-        setCategories(data.categories || []);
-        setTeams(data.teams);
-        setCheckouts(data.checkouts || []);
-        if (data.workshops && data.workshops.length > 0) {
-          setWorkshops(data.workshops);
-          setActiveWorkshopId(data.activeWorkshopId || data.workshops[0].id);
+        const clean = parseAndSanitizeImport(evt.target.result, t('defaultWorkshop'));
+        if (syncEnabled) {
+          setRoomWorkshops(clean.workshops);
+          setRoomActiveWorkshopId(clean.activeWorkshopId);
+          setRoomCategories(clean.categories);
+          setRoomAssets(clean.assets);
+          setRoomTeams(clean.teams);
+          setRoomCheckouts(clean.checkouts);
+          logRoomActivity('json_imported', clean.importedRoomCode || 'backup', `${clean.assets.length} items`);
         } else {
-          const ws = makeDefaultWorkshop(t('defaultWorkshop'));
-          setWorkshops([ws]);
-          setActiveWorkshopId(ws.id);
-          setAssets(data.assets.map(a => ({ ...a, workshopId: ws.id })));
-          setCategories((data.categories || []).map(c => ({ ...c, workshopId: ws.id })));
-          setCheckouts((data.checkouts || []).map(c => ({ ...c, workshopId: ws.id })));
+          setLocalWorkshops(clean.workshops);
+          setLocalActiveWorkshopId(clean.activeWorkshopId);
+          setLocalCategories(clean.categories);
+          setLocalAssets(clean.assets);
+          setLocalTeams(clean.teams);
+          setLocalCheckouts(clean.checkouts);
+          setLocalSetupDone(true);
         }
-        if (data.settings?.lang) setLang(data.settings.lang);
-        if (data.settings?.theme) setTheme(data.settings.theme);
-        setSetupDone(true);
-        LS.set('workshop_setup_complete', true);
-        LS.set('workshop_data_version', DATA_VERSION);
-        showToast(t('importSuccess'));
+        if (clean.settings.lang) setLang(clean.settings.lang);
+        if (clean.settings.theme) setTheme(clean.settings.theme);
+        const msg = clean.importedRoomCode
+          ? `${t('importSuccess')} (${clean.importedRoomCode} · ${clean.assets.length})`
+          : `${t('importSuccess')} (${clean.assets.length})`;
+        showToast(msg);
       } catch {
-        showToast(t('importError'));
+        showToast(t('importError'), 'error');
       }
     };
     reader.readAsText(file);
@@ -230,217 +407,607 @@ const App = () => {
     setShowSettings(false);
   };
 
-  // Reset app
-  const handleReset = () => {
-    LS_KEYS.forEach(k => localStorage.removeItem(k));
+  const handleResetLocal = () => {
+    LOCAL_LS_KEYS.forEach((k) => LS.remove(k));
+    setLocalWorkshops([]);
+    setLocalActiveWorkshopId(null);
+    setLocalAssets([]);
+    setLocalCategories([]);
+    setLocalTeams([]);
+    setLocalCheckouts([]);
+    setLocalSetupDone(false);
     setShowResetConfirm(false);
     setShowSettings(false);
-    window.location.reload();
+    showToast(t('resetSuccess'), 'info');
   };
 
-  // Show wizard if first run
-  if (!setupDone && !LS.get('workshop_setup_complete', false)) {
-    return <FirstRunWizard onComplete={handleWizardComplete} t={t} />;
+  const roleInfo = useMemo(() => {
+    if (role === 'admin') return { label: t('roleAdmin'), color: '#f59e0b', pillClass: 'bg-amber-500/15 border-amber-500/35 text-amber-500' };
+    if (role === 'leader') return { label: t('roleLeader'), color: '#3b82f6', pillClass: 'bg-blue-500/15 border-blue-500/35 text-blue-400' };
+    return { label: t('roleMember'), color: '#14b8a6', pillClass: 'bg-teal-500/15 border-teal-500/30 text-teal-500' };
+  }, [role, t]);
+
+  // Show FirstRunWizard ONLY when not connected to any room AND local setup hasn't been created
+  if (!syncEnabled && !localSetupDone) {
+    return (
+      <>
+        <Toast toast={toast} onClose={() => setToast(null)} />
+        <input ref={importRef} type="file" accept=".json" className="hidden" onChange={handleImport} />
+        <FirstRunWizard
+          onComplete={handleWizardComplete}
+          onJoinRoomCode={handleJoinRoomByCode}
+          onOpenAdmin={() => setShowAdmin(true)}
+          onImportJson={() => importRef.current?.click()}
+          syncLoading={syncLoading}
+          t={t}
+          lang={lang}
+          theme={theme}
+          onToggleLang={toggleLang}
+          onToggleTheme={toggleTheme}
+        />
+        <AdminPanel
+          open={showAdmin}
+          onClose={() => setShowAdmin(false)}
+          t={t}
+          lang={lang}
+          showToast={showToast}
+          role={role}
+          onSignInAdmin={(pass) => signInAsRole('admin', pass)}
+          onLockRole={handleLockRole}
+          activeRoomCode={roomCode}
+          roomState={roomState}
+          onJoinRoom={async (code) => {
+            const ok = await handleJoinRoomByCode(code);
+            if (ok) setShowAdmin(false);
+          }}
+          onCreateRoom={handleCreateRoom}
+          onSetLeaderPassword={setLeaderPassword}
+          onChangeAdminPassword={changeAdminPassword}
+          onToggleMemberCheckout={updateRoomMemberCheckoutSetting}
+          onRestoreTrashItem={handleRestoreTrashItem}
+          onEmptyTrash={() => setRoomTrash([])}
+          onClearLogs={() => {}}
+          onTriggerImportJson={() => importRef.current?.click()}
+        />
+      </>
+    );
   }
 
   const tabs = [
-    { id: 'dashboard', label: t('dashboard'), icon: Home },
-    { id: 'assets', label: t('assets'), icon: Package },
-    { id: 'checkout', label: t('checkout'), icon: ClipboardList },
-    { id: 'teams', label: t('teams'), icon: Users },
-    { id: 'history', label: t('history'), icon: Clock },
+    { id: 'dashboard', label: t('dashboard'), badge: overdueCount > 0 ? overdueCount : 0 },
+    { id: 'assets', label: t('assets'), badge: 0 },
+    { id: 'checkout', label: t('checkout'), badge: 0 },
+    { id: 'teams', label: t('teams'), badge: 0 },
+    { id: 'history', label: t('history'), badge: 0 },
   ];
 
   return (
-    <div className="min-h-screen bg-app pb-20">
-      {toast && <Toast message={toast} onClose={() => setToast(null)} />}
+    <div className="min-h-screen pb-24 lg:pb-12">
+      <Toast toast={toast} onClose={() => setToast(null)} />
+      <input ref={importRef} type="file" accept=".json" className="hidden" onChange={handleImport} />
 
-      {/* Top bar */}
-      <div className="max-w-lg mx-auto px-4 pt-4 flex items-center justify-between">
-        {/* Left: offline/sync indicator */}
-        <div className="flex items-center gap-2">
-          {syncEnabled && !isOnline && (
-            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600/20 text-red-400 text-xs font-medium" style={{animation: 'fadeIn 0.3s ease'}}>
-              <WifiOff size={12} />{t('offline')}
-            </span>
-          )}
-          {syncEnabled && isOnline && syncStatus === 'connected' && (
-            <button onClick={() => setShowSyncModal(true)} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600/15 text-emerald-400 text-xs font-medium hover:bg-emerald-600/25 transition-colors">
-              <Cloud size={12} />{roomCode}
-            </button>
-          )}
-          {syncEnabled && isOnline && syncStatus === 'connecting' && (
-            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-600/15 text-amber-400 text-xs font-medium" style={{animation: 'pulse-soft 1.5s infinite'}}>
-              <Cloud size={12} />{t('connecting')}
-            </span>
-          )}
-        </div>
+      {/* Top Multi-Accent Studio Hairline */}
+      <div className="h-1 w-full bg-gradient-to-r from-amber-500 via-teal-400 to-indigo-500" />
 
-        {/* Right: controls */}
-        <div className="flex items-center gap-2">
-          <button onClick={toggleLang} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border text-xs font-medium text-muted hover:text-heading transition-colors" title={t('language')}>
-            <Globe size={14} />
-            <span>{lang === 'en' ? 'TR' : 'EN'}</span>
-          </button>
-          <button onClick={toggleTheme} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border text-xs font-medium text-muted hover:text-heading transition-colors" title={t('theme')}>
-            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-            <span>{theme === 'dark' ? t('lightMode') : t('darkMode')}</span>
-          </button>
-          <button onClick={() => setShowSettings(!showSettings)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border text-xs font-medium text-muted hover:text-heading transition-colors" title="Settings">
-            <Settings size={14} />
-          </button>
-        </div>
-      </div>
+      {/* Sticky Top Header */}
+      <header className="sticky top-0 z-30 bg-nav backdrop-blur-xl border-b">
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+          {/* Left: Illustrated Crest & Workshop Switcher */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setTab('dashboard')}
+              className="w-10 h-10 rounded-xl overflow-hidden border border-amber-500/35 shadow-md shrink-0 hover:scale-105 transition-transform bg-[#0d1526]"
+              title="Workshop Manager"
+            >
+              <img src={BRAND_CREST} alt="Workshop" className="w-full h-full object-cover" />
+            </button>
 
-      {/* Settings dropdown */}
-      {showSettings && (
-        <div className="max-w-lg mx-auto px-4 mt-2">
-          <div className="bg-card-solid rounded-2xl border p-4 space-y-2 shadow-xl" style={{animation: 'fadeIn 0.2s ease'}}>
-            {/* Sync section */}
-            <button onClick={() => { setShowSyncModal(true); setShowSettings(false); }} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-card-alt text-sm text-heading hover:bg-card transition-colors">
-              {syncEnabled ? <Cloud size={16} className="text-emerald-400" /> : <CloudOff size={16} className="text-faint" />}
-              <span className="flex-1 text-left">{t('sync')}</span>
-              {syncEnabled && <span className="text-xs text-emerald-400">{t('connected')}</span>}
+            <WorkshopSwitcher
+              workshops={workshops}
+              activeWorkshopId={activeWorkshopId}
+              setActiveWorkshopId={setActiveWorkshopId}
+              setWorkshops={setWorkshops}
+              checkouts={checkouts}
+              setAssets={setAssets}
+              setCategories={setCategories}
+              setCheckouts={setCheckouts}
+              showToast={showToast}
+              t={t}
+              canWrite={permissions.canManageWorkshops}
+            />
+          </div>
+
+          {/* Center: Illustrated Desktop Navigation Tabs */}
+          <nav className="hidden lg:flex items-center gap-1 bg-surface-tinted p-1.5 rounded-2xl border shrink-0">
+            {tabs.map(({ id, label, badge }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`relative flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                    active
+                      ? 'bg-card text-heading shadow-sm border border-amber-500/35'
+                      : 'text-muted hover:text-heading border border-transparent'
+                  }`}
+                >
+                  <NavIllustration id={id} size={17} />
+                  <span>{label}</span>
+                  {badge > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white font-mono-tech">
+                      {badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Room & Role Pill + Theme / Lang / Settings */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {syncEnabled && !isOnline && (
+              <button
+                type="button"
+                onClick={() => setShowSyncModal(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-500 text-xs font-bold"
+              >
+                <WifiOff size={13} />
+                <span className="hidden sm:inline">{t('offline')}</span>
+              </button>
+            )}
+
+            {syncEnabled && isOnline && (
+              <button
+                type="button"
+                onClick={() => setShowSyncModal(true)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all hover:brightness-110 ${roleInfo.pillClass}`}
+              >
+                {role === 'admin' ? <Shield size={13} /> : role === 'leader' ? <KeyRound size={13} /> : <Cloud size={13} />}
+                <span className="hidden sm:inline">{roleInfo.label} ·</span>
+                <span className="font-mono-tech tracking-wider">{roomCode}</span>
+              </button>
+            )}
+
+            {!syncEnabled && (
+              <button
+                type="button"
+                onClick={() => setShowSyncModal(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-card border text-xs font-bold text-muted hover:text-heading transition-colors"
+              >
+                <CloudOff size={13} className="text-teal-500" />
+                <span className="hidden sm:inline">{t('localModeBadge')}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleLang}
+              className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-card border text-xs font-bold text-muted hover:text-heading transition-colors"
+              title={t('language')}
+            >
+              <Globe size={14} className="text-teal-500" />
+              <span>{lang === 'en' ? 'TR' : 'EN'}</span>
             </button>
-            <hr className="border-themed" />
-            <button onClick={handleExport} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-card-alt text-sm text-heading hover:bg-card transition-colors">
-              <Download size={16} className="text-blue-400" />{t('exportData')}
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="p-2 rounded-xl bg-card border text-amber-500 hover:scale-105 transition-all"
+              title={theme === 'dark' ? t('lightMode') : t('darkMode')}
+              aria-label={t('theme')}
+            >
+              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} className="text-indigo-500" />}
             </button>
-            <button onClick={() => importRef.current?.click()} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-card-alt text-sm text-heading hover:bg-card transition-colors">
-              <Upload size={16} className="text-emerald-400" />{t('importData')}
-            </button>
-            <input ref={importRef} type="file" accept=".json" className="hidden" onChange={handleImport} />
-            <hr className="border-themed" />
-            <button onClick={() => { setShowResetConfirm(true); }} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-card-alt text-sm text-red-400 hover:bg-red-950/20 transition-colors">
-              <RotateCcw size={16} />{t('resetApp')}
-            </button>
-            <hr className="border-themed" />
-            <button onClick={() => { setShowAdmin(true); setShowSettings(false); }} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-card-alt text-sm text-amber-400 hover:bg-amber-950/20 transition-colors">
-              <Database size={16} />{t('admin') || 'Admin'}
-            </button>
+
+            <div className="relative" ref={settingsRef}>
+              <button
+                type="button"
+                onClick={() => setShowSettings((p) => !p)}
+                className={`p-2 rounded-xl border transition-colors ${
+                  showSettings ? 'btn-workshop-primary border-amber-500' : 'bg-card text-muted hover:text-heading'
+                }`}
+                title={t('settings')}
+                aria-label={t('settings')}
+              >
+                <Settings size={15} />
+              </button>
+
+              {showSettings && (
+                <div
+                  className="absolute right-0 mt-2 w-64 bg-card-solid rounded-2xl border p-2 space-y-1 shadow-2xl z-50"
+                  style={{ animation: 'fadeIn 0.16s ease' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => { setShowSyncModal(true); setShowSettings(false); }}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-heading hover:bg-hover transition-colors"
+                  >
+                    {syncEnabled ? <Cloud size={16} className="text-teal-500" /> : <CloudOff size={16} className="text-faint" />}
+                    <span className="flex-1 text-left">{t('sync')}</span>
+                    {syncEnabled && (
+                      <span className="text-[11px] font-mono-tech font-bold text-teal-500">{roomCode}</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => { setShowAdmin(true); setShowSettings(false); }}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-amber-500 hover:bg-amber-500/10 transition-colors"
+                  >
+                    <Database size={16} />
+                    <span className="flex-1 text-left">{t('admin')}</span>
+                  </button>
+
+                  {(permissions.canExport || permissions.canImport) && <hr className="border-themed !my-1.5" />}
+
+                  {permissions.canExport && (
+                    <button
+                      type="button"
+                      onClick={handleExport}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-heading hover:bg-hover transition-colors"
+                    >
+                      <Download size={16} className="text-indigo-500" />
+                      <span className="flex-1 text-left">{t('exportData')}</span>
+                    </button>
+                  )}
+
+                  {permissions.canImport && (
+                    <button
+                      type="button"
+                      onClick={() => importRef.current?.click()}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-heading hover:bg-hover transition-colors"
+                    >
+                      <Upload size={16} className="text-emerald-500" />
+                      <span className="flex-1 text-left">{t('importData')}</span>
+                    </button>
+                  )}
+
+                  <hr className="border-themed !my-1.5" />
+
+                  {syncEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => { handleLeaveRoom(); setShowSettings(false); }}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-rose-500 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <Unlink size={16} />
+                      <span className="flex-1 text-left">{t('leaveRoom')}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => { setShowResetConfirm(true); setShowSettings(false); }}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-rose-500 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <RotateCcw size={16} />
+                      <span className="flex-1 text-left">{t('resetApp')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
-      )}
+      </header>
 
-      {/* Sync Modal */}
-      <Modal open={showSyncModal} onClose={() => setShowSyncModal(false)} title={t('sync')}>
-        <div className="space-y-4">
-          {syncEnabled ? (
-            <>
-              {/* Connected state */}
-              <div className="bg-emerald-600/10 rounded-xl p-4 border border-emerald-600/20 text-center space-y-2">
-                <Cloud size={28} className="text-emerald-400 mx-auto" />
-                <p className="text-sm font-medium text-emerald-400">{t('connected')}</p>
-                <p className="text-2xl font-bold text-heading tracking-widest">{roomCode}</p>
-                <p className="text-xs text-muted">{t('roomCode')}</p>
-              </div>
-              <button onClick={handleCopyCode} className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-card-alt text-sm text-heading hover:bg-card transition-colors">
-                <Copy size={14} />{t('copyCode')}
-              </button>
-              <button onClick={handleDisconnect} className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm text-red-400 hover:bg-red-950/20 transition-colors">
-                <Unlink size={14} />{t('disconnect')}
-              </button>
-            </>
-          ) : (
-            <>
-              {!isAuthenticated ? (
-                <>
-                  {/* Master password gate */}
-                  <div className="bg-card-alt rounded-xl p-4 border text-center space-y-2">
-                    <CloudOff size={28} className="text-faint mx-auto" />
-                    <p className="text-sm text-muted">{t('enterPassword')}</p>
-                  </div>
-                  <input
-                    type="password"
-                    value={roomPassword}
-                    onChange={e => setRoomPassword(e.target.value)}
-                    onKeyDown={e => e.key === 'Enter' && handleVerifyPassword()}
-                    placeholder={t('password')}
-                    className="w-full px-3 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                  <Btn className="w-full" onClick={handleVerifyPassword} disabled={syncLoading || !roomPassword.trim()}>
-                    {syncLoading ? '...' : t('unlock') || 'Unlock'}
-                  </Btn>
-                </>
-              ) : (
-                <>
-                  {/* Unlocked — create or join */}
-                  <Btn className="w-full" onClick={handleCreateRoom} disabled={syncLoading}>
-                    <Link size={14} />{syncLoading ? '...' : t('createRoom')}
-                  </Btn>
-
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 h-px bg-card" />
-                      <span className="text-xs text-faint uppercase">{t('or') || 'or'}</span>
-                      <div className="flex-1 h-px bg-card" />
-                    </div>
-                    <div className="flex gap-2">
-                      <input
-                        value={joinCode}
-                        onChange={e => setJoinCode(e.target.value.toUpperCase())}
-                        onKeyDown={e => e.key === 'Enter' && handleJoinRoom()}
-                        placeholder={t('enterRoomCode')}
-                        maxLength={6}
-                        className="flex-1 px-3 py-2.5 rounded-xl bg-input border text-sm text-center font-mono tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <Btn onClick={handleJoinRoom} disabled={syncLoading || joinCode.length < 4}>
-                        {syncLoading ? '...' : t('joinRoom')}
-                      </Btn>
-                    </div>
-                  </div>
-                </>
-              )}
-            </>
-          )}
-        </div>
-      </Modal>
-
-      {/* Offline banner (when sync is on but internet is off) */}
+      {/* Offline Banner */}
       {syncEnabled && !isOnline && (
-        <div className="max-w-lg mx-auto px-4 pt-3">
-          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-600/10 border border-red-600/20 text-xs text-red-400 font-medium" style={{animation: 'fadeIn 0.3s ease'}}>
+        <div className="max-w-6xl mx-auto px-4 pt-3">
+          <div className="w-full flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-500 font-semibold">
             <WifiOff size={14} />
             <span>{t('offlineReadOnly')}</span>
           </div>
         </div>
       )}
 
-      {/* Workshop Switcher */}
-      <WorkshopSwitcher
-        workshops={workshops}
-        activeWorkshopId={activeWorkshopId}
-        setActiveWorkshopId={setActiveWorkshopId}
-        setWorkshops={setWorkshops}
-        checkouts={checkouts}
-        setAssets={setAssets}
-        setCategories={setCategories}
-        setCheckouts={setCheckouts}
-        showToast={showToast}
-        t={t}
-        canWrite={canWrite}
-      />
+      {/* Main Content (shows clean room loading skeleton until Firebase delivers initial room snapshot) */}
+      <main className="max-w-6xl mx-auto px-4 pt-5">
+        {syncEnabled && !roomState.loaded ? (
+          <div className="bg-card rounded-3xl border p-12 text-center space-y-3">
+            <RefreshCw size={28} className="text-amber-500 animate-spin mx-auto" />
+            <p className="text-sm font-bold text-heading">{t('loadingRoomData')}</p>
+            <p className="text-xs font-mono-tech text-teal-500 tracking-widest">{roomCode}</p>
+          </div>
+        ) : (
+          <>
+            {tab === 'dashboard' && (
+              <DashboardScreen
+                assets={wsAssets}
+                categories={wsCategories}
+                checkouts={wsCheckouts}
+                teams={teams}
+                onReturn={handleReturn}
+                onNavigate={setTab}
+                onSelectCategory={handleJumpToCategory}
+                t={t}
+                workshopName={activeWorkshop?.name}
+                workshopColor={activeWorkshop?.color}
+                canWrite={permissions.canCheckout}
+              />
+            )}
+            {tab === 'assets' && (
+              <AssetsScreen
+                assets={wsAssets}
+                allWorkshopAssets={assets}
+                categories={wsCategories}
+                checkouts={wsCheckouts}
+                setAssets={setAssets}
+                setCategories={setCategories}
+                setCheckouts={setCheckouts}
+                initialCategory={jumpCategoryId}
+                onClearInitialCategory={() => setJumpCategoryId(null)}
+                onQuickCheckout={handleQuickCheckout}
+                onMoveToTrash={handleMoveAssetToTrash}
+                onLogActivity={syncEnabled ? logRoomActivity : null}
+                showToast={showToast}
+                t={t}
+                lang={lang}
+                activeWorkshopId={activeWorkshopId}
+                canWrite={permissions.canEditInventory}
+                canCheckout={permissions.canCheckout}
+              />
+            )}
+            {tab === 'checkout' && (
+              <CheckoutScreen
+                assets={wsAssets}
+                teams={teams}
+                checkouts={wsCheckouts}
+                setCheckouts={setCheckouts}
+                categories={wsCategories}
+                initialAsset={quickCheckoutAsset}
+                onClearInitialAsset={() => setQuickCheckoutAsset(null)}
+                onLogActivity={syncEnabled ? logRoomActivity : null}
+                showToast={showToast}
+                t={t}
+                lang={lang}
+                activeWorkshopId={activeWorkshopId}
+                canWrite={permissions.canCheckout}
+                readOnlyReason={syncEnabled && !isOnline ? t('offlineReadOnly') : t('memberViewOnlyNotice')}
+              />
+            )}
+            {tab === 'teams' && (
+              <TeamsScreen
+                teams={teams}
+                setTeams={setTeams}
+                checkouts={checkouts}
+                setCheckouts={setCheckouts}
+                onLogActivity={syncEnabled ? logRoomActivity : null}
+                showToast={showToast}
+                t={t}
+                canWrite={permissions.canManageTeams}
+              />
+            )}
+            {tab === 'history' && (
+              <HistoryScreen
+                checkouts={wsCheckouts}
+                teams={teams}
+                t={t}
+                lang={lang}
+                workshopName={activeWorkshop?.name}
+              />
+            )}
+          </>
+        )}
+      </main>
 
-      <div className="max-w-lg mx-auto px-4 pt-4">
-        {tab === 'dashboard' && <DashboardScreen assets={wsAssets} checkouts={wsCheckouts} categories={wsCategories} teams={teams} onReturn={handleReturn} t={t} lang={lang} workshopName={activeWorkshop?.name} canWrite={canWrite} />}
-        {tab === 'assets' && <AssetsScreen assets={wsAssets} categories={wsCategories} checkouts={wsCheckouts} setAssets={setAssets} setCategories={setCategories} setCheckouts={setCheckouts} showToast={showToast} t={t} activeWorkshopId={activeWorkshopId} canWrite={canWrite} />}
-        {tab === 'checkout' && <CheckoutScreen assets={wsAssets} teams={teams} checkouts={wsCheckouts} setCheckouts={setCheckouts} categories={wsCategories} showToast={showToast} t={t} activeWorkshopId={activeWorkshopId} canWrite={canWrite} />}
-        {tab === 'teams' && <TeamsScreen teams={teams} setTeams={setTeams} checkouts={checkouts} setCheckouts={setCheckouts} showToast={showToast} t={t} canWrite={canWrite} />}
-        {tab === 'history' && <HistoryScreen checkouts={wsCheckouts} teams={teams} t={t} lang={lang} workshopName={activeWorkshop?.name} />}
-      </div>
-
-      <nav className="fixed bottom-0 left-0 right-0 bg-nav backdrop-blur-lg border-t z-40">
-        <div className="max-w-lg mx-auto flex">
-          {tabs.map(({ id, label, icon: Icon }) => (
-            <button key={id} onClick={() => setTab(id)} className={`flex-1 flex flex-col items-center py-2.5 gap-0.5 transition-colors ${tab === id ? 'text-blue-400' : 'text-faint hover:text-body'}`}>
-              <Icon size={20} /><span className="text-[10px] font-medium">{label}</span>
-            </button>
-          ))}
+      {/* Mobile Bottom Navigation */}
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-nav backdrop-blur-xl border-t z-40 safe-bottom">
+        <div className="max-w-lg mx-auto flex px-1.5 pt-1">
+          {tabs.map(({ id, label, badge }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`relative flex-1 flex flex-col items-center py-1.5 gap-0.5 rounded-xl transition-all ${
+                  active ? 'text-heading' : 'text-faint hover:text-body opacity-75'
+                }`}
+              >
+                <div
+                  className={`relative px-3.5 py-1 rounded-2xl transition-all ${
+                    active ? 'bg-amber-500/18 border border-amber-500/35 scale-105' : 'border border-transparent'
+                  }`}
+                >
+                  <NavIllustration id={id} size={20} />
+                  {badge > 0 && (
+                    <span className="absolute -top-1 -right-0.5 w-4 h-4 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono-tech flex items-center justify-center">
+                      {badge}
+                    </span>
+                  )}
+                </div>
+                <span className={`text-[10px] tracking-tight ${active ? 'font-extrabold text-amber-500' : 'font-semibold'}`}>
+                  {label}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </nav>
 
-      <ConfirmDialog open={showResetConfirm} onClose={() => setShowResetConfirm(false)} onConfirm={handleReset} message={t('resetConfirm')} t={t} />
-      <AdminPanel open={showAdmin} onClose={() => setShowAdmin(false)} t={t} showToast={showToast} isAuthenticated={isAuthenticated} onSignIn={verifyMasterPassword} />
+      {/* Room & 3-Role Access Modal */}
+      <Modal open={showSyncModal} onClose={() => setShowSyncModal(false)} title={t('sync')}>
+        <div className="space-y-5">
+          {/* SECTION 1: ROOM CONNECTION */}
+          {syncEnabled ? (
+            <div className="space-y-3">
+              <div className="bg-teal-500/10 rounded-2xl p-4 border border-teal-500/30 text-center space-y-1.5">
+                <div className="flex items-center justify-center gap-2">
+                  <Badge color={roleInfo.color}>{roleInfo.label}</Badge>
+                </div>
+                <p className="text-3xl font-extrabold text-heading font-mono-tech tracking-[0.25em] pt-1">{roomCode}</p>
+                <p className="text-xs text-muted">{t('roomCode')}</p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-card-alt border text-xs font-bold text-heading hover:bg-card transition-colors"
+                >
+                  <Copy size={14} />
+                  {t('copyCode')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyJoinLink}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-teal-500/15 border border-teal-500/30 text-xs font-bold text-teal-500 hover:bg-teal-500/25 transition-colors"
+                >
+                  <Share2 size={14} />
+                  {t('copyLink')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-xs text-muted">{t('roleMemberDesc')}</p>
+              <div className="flex gap-2">
+                <input
+                  value={joinCode}
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => e.key === 'Enter' && handleJoinRoomByCode(joinCode)}
+                  placeholder={t('enterRoomCode')}
+                  maxLength={8}
+                  className="flex-1 px-3 py-2.5 rounded-xl bg-input border text-sm text-center font-mono-tech font-bold tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <Btn variant="teal" onClick={() => handleJoinRoomByCode(joinCode)} disabled={syncLoading || joinCode.trim().length < 4}>
+                  {syncLoading ? '...' : t('joinRoom')}
+                </Btn>
+              </div>
+              {role === 'admin' && (
+                <Btn className="w-full" onClick={handleCreateRoom} disabled={syncLoading}>
+                  <Link size={15} />
+                  {t('createRoom')}
+                </Btn>
+              )}
+            </div>
+          )}
+
+          {/* SECTION 2: 3-ROLE ELEVATION / LOCK (2 Passwords, No Account Needed) */}
+          <div className="pt-4 border-t border-themed space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-muted">{t('elevateRole')}</p>
+              {(role === 'leader' || role === 'admin') && (
+                <button
+                  type="button"
+                  onClick={handleLockRole}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-amber-500 hover:underline"
+                >
+                  <Lock size={12} />
+                  {t('lockRoleBtn')}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 bg-surface-tinted p-1 rounded-xl border">
+              <button
+                type="button"
+                onClick={() => setSelectedLoginRole('leader')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                  selectedLoginRole === 'leader'
+                    ? 'bg-card text-blue-400 border border-blue-500/35 shadow-sm'
+                    : 'text-muted hover:text-heading'
+                }`}
+              >
+                {t('roleLeader')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedLoginRole('admin')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                  selectedLoginRole === 'admin'
+                    ? 'bg-card text-amber-500 border border-amber-500/35 shadow-sm'
+                    : 'text-muted hover:text-heading'
+                }`}
+              >
+                {t('roleAdmin')}
+              </button>
+            </div>
+
+            <p className="text-xs text-muted">
+              {selectedLoginRole === 'admin' ? t('roleAdminDesc') : t('roleLeaderDesc')}
+            </p>
+
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={rolePasswordInput}
+                onChange={(e) => setRolePasswordInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleRoleLogin()}
+                placeholder={selectedLoginRole === 'admin' ? t('adminPassword') : t('leaderPassword')}
+                className="flex-1 px-3.5 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <Btn onClick={handleRoleLogin} disabled={syncLoading || !rolePasswordInput.trim()}>
+                {syncLoading ? '...' : t('unlock')}
+              </Btn>
+            </div>
+
+            {role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSyncModal(false);
+                  setShowAdmin(true);
+                }}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-xs font-bold text-amber-500 hover:bg-amber-500/25 transition-colors"
+              >
+                <Database size={14} />
+                {t('admin')}
+              </button>
+            )}
+          </div>
+
+          {/* SECTION 3: LEAVE ROOM & RESET THIS PC */}
+          {syncEnabled && (
+            <div className="pt-3 border-t border-themed space-y-1.5">
+              <button
+                type="button"
+                onClick={handleLeaveRoom}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-rose-500/12 border border-rose-500/25 text-xs font-bold text-rose-500 hover:bg-rose-500/20 transition-colors"
+              >
+                <Unlink size={14} />
+                {t('leaveRoom')}
+              </button>
+              <p className="text-[11px] text-faint text-center">{t('leaveRoomHint')}</p>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={showResetConfirm}
+        onClose={() => setShowResetConfirm(false)}
+        onConfirm={handleResetLocal}
+        message={t('resetConfirm')}
+        t={t}
+      />
+
+      <AdminPanel
+        open={showAdmin}
+        onClose={() => setShowAdmin(false)}
+        t={t}
+        lang={lang}
+        showToast={showToast}
+        role={role}
+        onSignInAdmin={(pass) => signInAsRole('admin', pass)}
+        onLockRole={handleLockRole}
+        activeRoomCode={roomCode}
+        roomState={roomState}
+        onJoinRoom={async (code) => {
+          const ok = await handleJoinRoomByCode(code);
+          if (ok) setShowAdmin(false);
+        }}
+        onCreateRoom={handleCreateRoom}
+        onSetLeaderPassword={setLeaderPassword}
+        onChangeAdminPassword={changeAdminPassword}
+        onToggleMemberCheckout={updateRoomMemberCheckoutSetting}
+        onRestoreTrashItem={handleRestoreTrashItem}
+        onEmptyTrash={() => setRoomTrash([])}
+        onClearLogs={() => logRoomActivity('logs_cleared')}
+        onTriggerImportJson={() => importRef.current?.click()}
+      />
     </div>
   );
 };

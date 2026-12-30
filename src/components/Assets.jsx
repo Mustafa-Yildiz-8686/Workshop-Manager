@@ -1,201 +1,922 @@
-import React, { useState, useRef } from 'react';
-import { Package, Search, ChevronLeft, ChevronRight, Plus, Edit2, Trash2, Camera, X as XIcon } from 'lucide-react';
+import React, { useState, useRef, useMemo, useEffect, useId } from 'react';
+import {
+  Search, ChevronLeft, ChevronRight, Plus, Edit2, Trash2,
+  Camera, X as XIcon, MapPin, ClipboardList, SlidersHorizontal, Tag
+} from 'lucide-react';
 import { Modal, ConfirmDialog, Badge, Input, Btn, EmptyState } from './UI';
-import { genId, daysDiff, fmtDate, today, TEAM_COLORS } from '../helpers';
+import { CategoryIllustration } from './Illustrations';
+import {
+  genId,
+  daysDiff,
+  fmtDate,
+  today,
+  TEAM_COLORS,
+  matchesAssetSearch,
+  migrateAssetToV3,
+  getUniqueLocations,
+  getAvailableQty,
+  getCheckedOutQty,
+} from '../helpers';
 
-// Resize image to max dimension and return base64 data URL
-const resizeImage = (file, maxSize = 400) => new Promise((resolve) => {
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      let w = img.width, h = img.height;
-      if (w > h) { if (w > maxSize) { h = (h * maxSize) / w; w = maxSize; } }
-      else { if (h > maxSize) { w = (w * maxSize) / h; h = maxSize; } }
-      canvas.width = w; canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      resolve(canvas.toDataURL('image/jpeg', 0.7));
+const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+
+const resizeImage = (file, maxSize = 360) =>
+  new Promise((resolve, reject) => {
+    if (!file || !file.type?.startsWith('image/') || file.size > MAX_PHOTO_BYTES) {
+      reject(new Error('Invalid image'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Read error'));
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Decode error'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let w = img.width;
+        let h = img.height;
+        if (w > h) {
+          if (w > maxSize) {
+            h = Math.round((h * maxSize) / w);
+            w = maxSize;
+          }
+        } else if (h > maxSize) {
+          w = Math.round((w * maxSize) / h);
+          h = maxSize;
+        }
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.68));
+      };
+      img.src = e.target.result;
     };
-    img.src = e.target.result;
-  };
-  reader.readAsDataURL(file);
-});
+    reader.readAsDataURL(file);
+  });
 
-const AssetsScreen = ({ assets, categories, checkouts, setAssets, setCategories, setCheckouts, showToast, t, activeWorkshopId, canWrite }) => {
+const AssetsScreen = ({
+  assets,
+  allWorkshopAssets,
+  categories,
+  checkouts,
+  setAssets,
+  setCategories,
+  setCheckouts,
+  initialCategory,
+  onClearInitialCategory,
+  onQuickCheckout,
+  onMoveToTrash,
+  onLogActivity,
+  showToast,
+  t,
+  lang,
+  activeWorkshopId,
+  canWrite,
+  canCheckout = true,
+}) => {
   const [search, setSearch] = useState('');
+  const [selectedCat, setSelectedCat] = useState('all');
+  const [selectedLoc, setSelectedLoc] = useState('all');
+  const [sortBy, setSortBy] = useState('name');
   const [selectedAsset, setSelectedAsset] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [editAsset, setEditAsset] = useState(null);
   const [showCatMgmt, setShowCatMgmt] = useState(false);
   const [catForm, setCatForm] = useState(null);
+  const [catFormData, setCatFormData] = useState({ name: '', color: '#3b82f6' });
   const [confirmDel, setConfirmDel] = useState(null);
-  const [form, setForm] = useState({ name: '', category: '', description: '', totalQuantity: 1, photo: null });
+  const [confirmDelCat, setConfirmDelCat] = useState(null);
+  const [form, setForm] = useState({ name: '', category: '', location: '', description: '', totalQuantity: 1, photo: null });
   const [errors, setErrors] = useState({});
   const fileRef = useRef(null);
+  const locDatalistId = useId();
 
-  const activeCheckouts = checkouts.filter(c => !c.returnedDate);
-  const getAvailable = (asset) => asset.totalQuantity - activeCheckouts.filter(c => c.assetId === asset.id).reduce((s, c) => s + c.quantity, 0);
-  const filtered = assets.filter(a => a.name.toLowerCase().includes(search.toLowerCase()) || categories.find(c => c.id === a.category)?.name.toLowerCase().includes(search.toLowerCase()));
+  // Normalize all assets to v3 ({ location, description }) on read
+  const normalizedAssets = useMemo(() => assets.map(migrateAssetToV3), [assets]);
 
-  const openAdd = () => { setForm({ name: '', category: categories[0]?.id || '', description: '', totalQuantity: 1, photo: null }); setErrors({}); setEditAsset(null); setShowForm(true); };
-  const openEdit = (a) => { setForm({ name: a.name, category: a.category, description: a.description || '', totalQuantity: a.totalQuantity, photo: a.photo || null }); setErrors({}); setEditAsset(a); setShowForm(true); };
-  const validate = () => { const e = {}; if (!form.name.trim()) e.name = t('required'); if (!form.category) e.category = t('required'); if (form.totalQuantity < 1) e.totalQuantity = t('required'); setErrors(e); return !Object.keys(e).length; };
+  useEffect(() => {
+    if (initialCategory) {
+      setSelectedCat(initialCategory);
+      setSelectedAsset(null);
+      onClearInitialCategory?.();
+    }
+  }, [initialCategory, onClearInitialCategory]);
+
+  const categoryCounts = useMemo(() => {
+    const map = {};
+    for (const a of normalizedAssets) {
+      map[a.category] = (map[a.category] || 0) + 1;
+    }
+    return map;
+  }, [normalizedAssets]);
+
+  const uniqueLocations = useMemo(
+    () => getUniqueLocations((allWorkshopAssets || normalizedAssets).map(migrateAssetToV3), lang),
+    [allWorkshopAssets, normalizedAssets, lang]
+  );
+
+  const locationCounts = useMemo(() => {
+    const map = { __none__: 0 };
+    for (const a of normalizedAssets) {
+      if (a.location) {
+        map[a.location] = (map[a.location] || 0) + 1;
+      } else {
+        map.__none__++;
+      }
+    }
+    return map;
+  }, [normalizedAssets]);
+
+  const filtered = useMemo(() => {
+    const base = normalizedAssets.filter((a) => {
+      if (selectedCat !== 'all' && a.category !== selectedCat) return false;
+      if (selectedLoc === '__none__' && a.location) return false;
+      if (selectedLoc !== 'all' && selectedLoc !== '__none__' && a.location !== selectedLoc) return false;
+      if (sortBy === 'avail' && getAvailableQty(a, checkouts) <= 0) return false;
+      return matchesAssetSearch(a, search, categories);
+    });
+
+    return [...base].sort((a, b) => {
+      if (sortBy === 'qty') return (b.totalQuantity || 0) - (a.totalQuantity || 0);
+      return String(a.name || '').localeCompare(String(b.name || ''), lang === 'tr' ? 'tr' : 'en', { sensitivity: 'base' });
+    });
+  }, [normalizedAssets, categories, checkouts, search, selectedCat, selectedLoc, sortBy, lang]);
+
+  const openAdd = () => {
+    setForm({
+      name: '',
+      category: selectedCat !== 'all' ? selectedCat : categories[0]?.id || '',
+      location: selectedLoc !== 'all' && selectedLoc !== '__none__' ? selectedLoc : '',
+      description: '',
+      totalQuantity: 1,
+      photo: null,
+    });
+    setErrors({});
+    setEditAsset(null);
+    setShowForm(true);
+  };
+
+  const openEdit = (rawAsset) => {
+    const a = migrateAssetToV3(rawAsset);
+    setForm({
+      name: a.name,
+      category: a.category,
+      location: a.location || '',
+      description: a.description || '',
+      totalQuantity: a.totalQuantity,
+      photo: a.photo || null,
+    });
+    setErrors({});
+    setEditAsset(a);
+    setShowForm(true);
+  };
+
+  const validate = () => {
+    const e = {};
+    if (!form.name.trim()) e.name = t('required');
+    if (!form.category) e.category = t('required');
+    if (!form.totalQuantity || form.totalQuantity < 1) {
+      e.totalQuantity = t('required');
+    } else if (editAsset) {
+      const outNow = getCheckedOutQty(editAsset.id, checkouts);
+      if (form.totalQuantity < outNow) {
+        e.totalQuantity = `${t('qtyBelowCheckedOut')} (${outNow})`;
+      }
+    }
+    setErrors(e);
+    return !Object.keys(e).length;
+  };
 
   const handleSave = () => {
     if (!validate()) return;
+    const cleaned = {
+      name: form.name.trim(),
+      category: form.category,
+      location: form.location.trim(),
+      description: form.description.trim(),
+      totalQuantity: Math.max(1, parseInt(form.totalQuantity, 10) || 1),
+      ...(form.photo ? { photo: form.photo } : {}),
+    };
+
     if (editAsset) {
-      const updated = { ...editAsset, ...form };
-      setAssets(p => p.map(a => a.id === editAsset.id ? updated : a));
-      // Bug #1: Update selectedAsset so detail view shows fresh data
+      const updated = { ...editAsset, ...cleaned };
+      if (!form.photo) delete updated.photo;
+      setAssets((p) => p.map((a) => (a.id === editAsset.id ? updated : a)));
       setSelectedAsset(updated);
-      // Bug #2: Update checkout records if name changed
-      if (editAsset.name !== form.name.trim()) {
-        setCheckouts(p => p.map(c => c.assetId === editAsset.id ? { ...c, assetName: form.name.trim() } : c));
+      if (editAsset.name !== cleaned.name) {
+        setCheckouts((p) => p.map((c) => (c.assetId === editAsset.id ? { ...c, assetName: cleaned.name } : c)));
       }
+      onLogActivity?.('asset_updated', cleaned.name, `${cleaned.location || '—'} · ×${cleaned.totalQuantity}`);
       showToast(t('assetUpdated'));
     } else {
-      setAssets(p => [...p, { id: genId(), ...form, workshopId: activeWorkshopId, createdAt: new Date().toISOString() }]);
+      const created = { id: genId(), ...cleaned, workshopId: activeWorkshopId, createdAt: new Date().toISOString() };
+      setAssets((p) => [...p, created]);
+      onLogActivity?.('asset_added', cleaned.name, `${cleaned.location || '—'} · ×${cleaned.totalQuantity}`);
       showToast(t('assetAdded'));
     }
     setShowForm(false);
   };
 
-  const handleDelete = (id) => { setAssets(p => p.filter(a => a.id !== id)); showToast(t('assetDeleted')); setConfirmDel(null); setSelectedAsset(null); };
+  const requestDeleteAsset = (id) => {
+    if (getCheckedOutQty(id, checkouts) > 0) {
+      showToast(t('assetHasActiveCheckouts'), 'error');
+      return;
+    }
+    setConfirmDel(id);
+  };
+
+  const handleDelete = (id) => {
+    if (getCheckedOutQty(id, checkouts) > 0) {
+      showToast(t('assetHasActiveCheckouts'), 'error');
+      setConfirmDel(null);
+      return;
+    }
+    const target = normalizedAssets.find((a) => a.id === id);
+    if (target) onMoveToTrash?.(target);
+    setAssets((p) => p.filter((a) => a.id !== id));
+    showToast(t('assetDeleted'));
+    setConfirmDel(null);
+    setSelectedAsset(null);
+  };
 
   const handlePhoto = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
       const dataUrl = await resizeImage(file);
-      setForm(p => ({ ...p, photo: dataUrl }));
+      setForm((p) => ({ ...p, photo: dataUrl }));
     } catch {
-      showToast('Photo error');
+      showToast(t('photoError'), 'error');
     }
   };
 
-  const [catFormData, setCatFormData] = useState({ name: '', color: '#3b82f6' });
-  const saveCat = () => { if (!catFormData.name.trim()) return; if (catForm?.id) { setCategories(p => p.map(c => c.id === catForm.id ? { ...c, ...catFormData } : c)); showToast(t('categoryUpdated')); } else { setCategories(p => [...p, { id: genId(), ...catFormData, workshopId: activeWorkshopId }]); showToast(t('categoryAdded')); } setCatForm(null); };
-  const deleteCat = (id) => { setCategories(p => p.filter(c => c.id !== id)); showToast(t('categoryDeleted')); };
+  const saveCat = () => {
+    if (!catFormData.name.trim()) return;
+    const trimmed = catFormData.name.trim();
+    if (catForm?.id) {
+      setCategories((p) => p.map((c) => (c.id === catForm.id ? { ...c, name: trimmed, color: catFormData.color } : c)));
+      onLogActivity?.('category_updated', trimmed);
+      showToast(t('categoryUpdated'));
+    } else {
+      setCategories((p) => [...p, { id: genId(), name: trimmed, color: catFormData.color, workshopId: activeWorkshopId }]);
+      onLogActivity?.('category_added', trimmed);
+      showToast(t('categoryAdded'));
+    }
+    setCatForm(null);
+  };
 
-  if (selectedAsset) {
-    // Re-read from assets array to always show fresh data
-    const a = assets.find(x => x.id === selectedAsset.id) || selectedAsset;
-    const cat = categories.find(c => c.id === a.category);
-    const assetCheckouts = checkouts.filter(c => c.assetId === a.id);
-    const assetActive = assetCheckouts.filter(c => !c.returnedDate);
-    const avail = getAvailable(a);
-    return (
+  const requestDeleteCat = (catId) => {
+    const inUseCount = normalizedAssets.filter((a) => a.category === catId).length;
+    if (inUseCount > 0) {
+      showToast(`${t('categoryInUse')} (${inUseCount})`, 'error');
+      return;
+    }
+    setConfirmDelCat(catId);
+  };
+
+  const confirmDeleteCat = (catId) => {
+    const catObj = categories.find((c) => c.id === catId);
+    setCategories((p) => p.filter((c) => c.id !== catId));
+    if (selectedCat === catId) setSelectedCat('all');
+    onLogActivity?.('category_deleted', catObj?.name || catId);
+    showToast(t('categoryDeleted'));
+    setConfirmDelCat(null);
+  };
+
+  const renderAssetFormModal = () => (
+    <Modal open={showForm} onClose={() => setShowForm(false)} title={editAsset ? t('editAsset') : t('addAsset')}>
       <div className="space-y-4">
-        <button onClick={() => setSelectedAsset(null)} className="flex items-center gap-1 text-blue-400 text-sm font-medium hover:text-blue-300"><ChevronLeft size={18} />{t('back')}</button>
-        <div className="bg-card rounded-2xl p-5 border">
-          {a.photo && <img src={a.photo} alt={a.name} className="w-full h-48 object-cover rounded-xl mb-4" />}
-          <div className="flex items-start justify-between mb-3">
-            <div><h2 className="text-xl font-bold text-heading">{a.name}</h2>{cat && <Badge color={cat.color}>{cat.name}</Badge>}</div>
-            <div>{canWrite && <div className="flex gap-2"><button onClick={() => openEdit(a)} className="p-2 rounded-lg bg-btn-sec"><Edit2 size={16} /></button><button onClick={() => setConfirmDel(a.id)} className="p-2 rounded-lg bg-btn-sec text-red-400"><Trash2 size={16} /></button></div>}</div>
-          </div>
-          {a.description && <p className="text-sm text-muted mb-3">{a.description}</p>}
-          <div className="flex gap-4 text-sm"><span className="text-muted">Total: <span className="text-heading font-semibold">{a.totalQuantity}</span></span><span className="text-emerald-400">{t('available')}: {avail}</span><span className="text-amber-400">{t('checkedOut')}: {a.totalQuantity - avail}</span></div>
+        <Input
+          label={t('assetName')}
+          value={form.name}
+          onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+          error={errors.name}
+          autoFocus
+        />
+        <div className="space-y-1.5">
+          <label className="block text-xs font-bold uppercase tracking-wider text-muted">{t('category')}</label>
+          <select
+            value={form.category}
+            onChange={(e) => setForm((p) => ({ ...p, category: e.target.value }))}
+            className="w-full px-3.5 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+          >
+            {categories.length === 0 && <option value="">—</option>}
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          {errors.category && <p className="text-xs text-rose-500 font-medium">{errors.category}</p>}
         </div>
-        {assetActive.length > 0 && <section><h3 className="text-sm font-bold text-body uppercase tracking-wide mb-2">{t('currentCheckouts')}</h3><div className="space-y-2">{assetActive.map(c => { const now2 = today(); const dl = daysDiff(c.dueDate, now2); return (
-          <div key={c.id} className="bg-card-alt rounded-xl p-3 border"><p className="text-sm font-medium text-heading">{c.memberName} · <span className="text-muted">{c.teamName}</span></p><p className="text-xs text-muted mt-1">Qty: {c.quantity} · {dl < 0 ? <span className="text-red-400">{Math.abs(dl)} {t('daysOverdue')}</span> : <span>{dl} {t('daysRemaining')}</span>}</p></div>
-        ); })}</div></section>}
-        {assetCheckouts.filter(c => c.returnedDate).length > 0 && <section><h3 className="text-sm font-bold text-body uppercase tracking-wide mb-2">{t('history')}</h3><div className="space-y-2">{assetCheckouts.filter(c => c.returnedDate).map(c => (
-          <div key={c.id} className="bg-card-alt rounded-xl p-3 border"><p className="text-sm text-heading">{c.memberName} · {c.teamName}</p><p className="text-xs text-muted mt-1">Qty: {c.quantity} · {fmtDate(c.checkoutDate)} → {fmtDate(c.returnedDate)}</p></div>
-        ))}</div></section>}
-        {/* Edit Modal (must be inside detail view since it early-returns) */}
-        <Modal open={showForm} onClose={() => setShowForm(false)} title={editAsset ? t('editAsset') : t('addAsset')}>
-          <div className="space-y-4">
-            <Input label={t('assetName')} value={form.name} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} error={errors.name} />
-            <div className="space-y-1"><label className="text-sm font-medium text-body">{t('category')}</label><select value={form.category} onChange={e => setForm(p => ({ ...p, category: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">{categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>{errors.category && <p className="text-xs text-red-400">{errors.category}</p>}</div>
-            <Input label={t('description')} value={form.description} onChange={e => setForm(p => ({ ...p, description: e.target.value }))} />
-            <Input label={t('quantity')} type="number" min="1" value={form.totalQuantity} onChange={e => setForm(p => ({ ...p, totalQuantity: parseInt(e.target.value) || 1 }))} error={errors.totalQuantity} />
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-body">{t('photo')}</label>
-              {form.photo ? (
-                <div className="relative inline-block">
-                  <img src={form.photo} alt="" className="w-24 h-24 rounded-xl object-cover" />
-                  <button onClick={() => setForm(p => ({ ...p, photo: null }))} className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 rounded-full flex items-center justify-center text-white"><XIcon size={12} /></button>
-                </div>
-              ) : (
-                <button onClick={() => fileRef.current?.click()} className="flex items-center gap-2 px-4 py-3 rounded-xl bg-card-alt border border-dashed text-sm text-muted hover:text-heading hover:border-blue-500/30 transition-colors w-full">
-                  <Camera size={18} />{t('addPhoto')}
-                </button>
-              )}
-              <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handlePhoto} />
+
+        {/* Dedicated Physical Location Field with Autocomplete Datalist */}
+        <div>
+          <Input
+            label={t('locationLabel')}
+            list={locDatalistId}
+            placeholder={t('locationPlaceholder')}
+            value={form.location}
+            onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))}
+          />
+          <datalist id={locDatalistId}>
+            {uniqueLocations.map((loc) => (
+              <option key={loc} value={loc} />
+            ))}
+          </datalist>
+        </div>
+
+        {/* Separate Technical Description Field */}
+        <Input
+          label={t('description')}
+          placeholder={t('descriptionHint')}
+          value={form.description}
+          onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
+        />
+
+        <Input
+          label={t('quantity')}
+          type="number"
+          min="1"
+          value={form.totalQuantity}
+          onChange={(e) => setForm((p) => ({ ...p, totalQuantity: parseInt(e.target.value, 10) || 1 }))}
+          error={errors.totalQuantity}
+        />
+
+        <div className="space-y-2">
+          <label className="block text-xs font-bold uppercase tracking-wider text-muted">{t('photo')}</label>
+          {form.photo ? (
+            <div className="relative inline-block">
+              <img src={form.photo} alt="" className="w-24 h-24 rounded-xl object-cover border border-themed" />
+              <button
+                type="button"
+                onClick={() => setForm((p) => ({ ...p, photo: null }))}
+                aria-label={t('removePhoto')}
+                className="absolute -top-2 -right-2 w-6 h-6 bg-rose-500 rounded-full flex items-center justify-center text-white shadow"
+              >
+                <XIcon size={12} />
+              </button>
             </div>
-            <div className="flex gap-3 pt-2"><Btn variant="secondary" className="flex-1" onClick={() => setShowForm(false)}>{t('cancel')}</Btn><Btn className="flex-1" onClick={handleSave}>{t('save')}</Btn></div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-card-alt border border-dashed text-sm text-muted hover:text-heading hover:border-amber-500/45 transition-colors w-full"
+            >
+              <Camera size={18} />
+              {t('addPhoto')}
+            </button>
+          )}
+          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handlePhoto} />
+        </div>
+
+        <div className="flex gap-3 pt-2">
+          <Btn variant="secondary" className="flex-1" onClick={() => setShowForm(false)}>
+            {t('cancel')}
+          </Btn>
+          <Btn className="flex-1" onClick={handleSave}>
+            {t('save')}
+          </Btn>
+        </div>
+      </div>
+    </Modal>
+  );
+
+  // Detail View
+  if (selectedAsset) {
+    const a = normalizedAssets.find((x) => x.id === selectedAsset.id) || migrateAssetToV3(selectedAsset);
+    const cat = categories.find((c) => c.id === a.category);
+    const catColor = cat?.color || '#f59e0b';
+    const assetCheckouts = checkouts.filter((c) => c.assetId === a.id);
+    const assetActive = assetCheckouts.filter((c) => !c.returnedDate);
+    const assetHistory = assetCheckouts.filter((c) => c.returnedDate);
+    const avail = getAvailableQty(a, checkouts);
+    const outCount = a.totalQuantity - avail;
+
+    return (
+      <div className="space-y-4 max-w-2xl">
+        <button
+          type="button"
+          onClick={() => setSelectedAsset(null)}
+          className="inline-flex items-center gap-1 text-amber-500 text-sm font-bold hover:underline"
+        >
+          <ChevronLeft size={18} />
+          {t('back')}
+        </button>
+
+        <div
+          className="bg-card rounded-3xl p-5 sm:p-6 border space-y-5 relative overflow-hidden"
+          style={{ borderTop: `4px solid ${catColor}` }}
+        >
+          {a.photo && (
+            <img src={a.photo} alt={a.name} className="w-full h-56 object-cover rounded-2xl border border-themed" />
+          )}
+
+          <div className="flex items-start gap-4">
+            {!a.photo && (
+              <div
+                className="w-16 h-16 rounded-2xl flex items-center justify-center shrink-0 border"
+                style={{ backgroundColor: catColor + '18', borderColor: catColor + '3d' }}
+              >
+                <CategoryIllustration category={cat} size={52} />
+              </div>
+            )}
+
+            <div className="flex-1 min-w-0 space-y-2">
+              <h2 className="text-xl sm:text-2xl font-extrabold text-heading leading-tight">{a.name}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                {cat && <Badge color={cat.color}>{cat.name}</Badge>}
+                {a.location && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-500/12 border border-teal-500/30 text-teal-500">
+                    <MapPin size={12} className="shrink-0" />
+                    {a.location}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {canWrite && (
+              <div className="flex gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openEdit(a)}
+                  aria-label={t('editAsset')}
+                  className="p-2 rounded-xl bg-btn-sec hover:text-heading transition-colors"
+                >
+                  <Edit2 size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => requestDeleteAsset(a.id)}
+                  aria-label={t('delete')}
+                  className="p-2 rounded-xl bg-btn-sec text-rose-500 hover:bg-rose-500/15 transition-colors"
+                >
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            )}
           </div>
-        </Modal>
-        <ConfirmDialog open={!!confirmDel} onClose={() => setConfirmDel(null)} onConfirm={() => handleDelete(confirmDel)} message={t('confirmDelete')} t={t} />
+
+          {a.description && (
+            <p className="text-sm text-body bg-surface-tinted rounded-2xl p-3.5 border">{a.description}</p>
+          )}
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="bg-surface-tinted rounded-2xl p-3 border text-center">
+              <p className="text-[11px] uppercase tracking-wider text-muted font-bold">{t('totalLabel')}</p>
+              <p className="text-xl font-extrabold font-mono-tech text-sky-400 mt-0.5">{a.totalQuantity}</p>
+            </div>
+            <div className="bg-surface-tinted rounded-2xl p-3 border text-center">
+              <p className="text-[11px] uppercase tracking-wider text-muted font-bold">{t('available')}</p>
+              <p className="text-xl font-extrabold font-mono-tech text-emerald-500 mt-0.5">{avail}</p>
+            </div>
+            <div className="bg-surface-tinted rounded-2xl p-3 border text-center">
+              <p className="text-[11px] uppercase tracking-wider text-muted font-bold">{t('checkedOut')}</p>
+              <p className="text-xl font-extrabold font-mono-tech text-amber-500 mt-0.5">{outCount}</p>
+            </div>
+          </div>
+
+          {canCheckout && avail > 0 && onQuickCheckout && (
+            <Btn className="w-full !py-3" onClick={() => onQuickCheckout(a)}>
+              <ClipboardList size={16} />
+              {t('quickCheckout')}
+            </Btn>
+          )}
+        </div>
+
+        {assetActive.length > 0 && (
+          <section className="space-y-2">
+            <h3 className="text-xs font-extrabold text-muted uppercase tracking-wider">{t('currentCheckouts')}</h3>
+            <div className="space-y-2">
+              {assetActive.map((c) => {
+                const dl = daysDiff(c.dueDate, today());
+                return (
+                  <div key={c.id} className="bg-card-alt rounded-2xl p-3.5 border">
+                    <p className="text-sm font-bold text-heading">
+                      {c.memberName} · <span className="text-muted font-normal">{c.teamName}</span>
+                    </p>
+                    <p className="text-xs text-muted mt-1">
+                      {t('qtyShort')}: <span className="font-mono-tech font-semibold">{c.quantity}</span> ·{' '}
+                      {dl < 0 ? (
+                        <span className="text-rose-500 font-semibold">{Math.abs(dl)} {t('daysOverdue')}</span>
+                      ) : dl === 0 ? (
+                        <span className="text-amber-500 font-semibold">{t('dueToday')}</span>
+                      ) : (
+                        <span>{dl} {t('daysRemaining')}</span>
+                      )}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {assetHistory.length > 0 && (
+          <section className="space-y-2">
+            <h3 className="text-xs font-extrabold text-muted uppercase tracking-wider">{t('history')}</h3>
+            <div className="space-y-2">
+              {assetHistory.map((c) => (
+                <div key={c.id} className="bg-card-alt rounded-2xl p-3.5 border">
+                  <p className="text-sm text-heading font-semibold">
+                    {c.memberName} · <span className="text-muted font-normal">{c.teamName}</span>
+                  </p>
+                  <p className="text-xs text-muted mt-1">
+                    {t('qtyShort')}: <span className="font-mono-tech">{c.quantity}</span> · {fmtDate(c.checkoutDate, lang)} →{' '}
+                    {fmtDate(c.returnedDate, lang)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {renderAssetFormModal()}
+        <ConfirmDialog
+          open={!!confirmDel}
+          onClose={() => setConfirmDel(null)}
+          onConfirm={() => handleDelete(confirmDel)}
+          message={t('confirmDelete')}
+          t={t}
+        />
       </div>
     );
   }
 
+  const hasActiveFilter =
+    search.trim() !== '' || selectedCat !== 'all' || selectedLoc !== 'all' || sortBy === 'avail';
+
   return (
-    <div className="space-y-4 pb-20">
-      <div className="flex items-center justify-between"><h1 className="text-2xl font-bold text-heading">{t('assets')}</h1>{canWrite && <button onClick={() => setShowCatMgmt(true)} className="text-xs text-blue-400 hover:text-blue-300 font-medium">{t('categoryMgmt')}</button>}</div>
-      <div className="relative"><Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" /><input value={search} onChange={e => setSearch(e.target.value)} placeholder={t('search')} className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" /></div>
-      {filtered.length === 0 ? <EmptyState icon={Package} message={t('noAssets')} /> : (
-        <div className="space-y-2">{filtered.map(a => { const cat = categories.find(c => c.id === a.category); const avail = getAvailable(a); return (
-          <button key={a.id} onClick={() => setSelectedAsset(a)} className="w-full text-left bg-card-alt rounded-xl p-3.5 border hover:border-blue-500/30 transition-colors flex items-center gap-3">
-            {a.photo ? (
-              <img src={a.photo} alt="" className="w-10 h-10 rounded-xl object-cover shrink-0" />
-            ) : (
-              <div className="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0" style={{ backgroundColor: (cat?.color || '#64748b') + '22' }}><Package size={20} style={{ color: cat?.color || '#64748b' }} /></div>
-            )}
-            <div className="flex-1 min-w-0"><p className="text-sm font-semibold text-heading truncate">{a.name}</p><div className="flex items-center gap-2 mt-1">{cat && <Badge color={cat.color}>{cat.name}</Badge>}<span className="text-xs text-emerald-400">{avail} {t('availableQty')}</span>{a.totalQuantity - avail > 0 && <span className="text-xs text-amber-400">{a.totalQuantity - avail} {t('checkedOutQty')}</span>}</div></div>
-            <ChevronRight size={18} className="text-faint shrink-0" />
-          </button>
-        ); })}</div>
-      )}
-      {canWrite && <button onClick={openAdd} className="fixed bottom-20 right-4 w-14 h-14 bg-blue-600 rounded-2xl shadow-lg shadow-blue-600/30 flex items-center justify-center text-white hover:bg-blue-500 transition-colors z-30"><Plus size={24} /></button>}
+    <div className="space-y-4">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-2xl font-extrabold text-heading tracking-tight">{t('assets')}</h1>
+          <span className="text-xs font-bold font-mono-tech text-amber-500 px-2.5 py-0.5 rounded-full bg-amber-500/12 border border-amber-500/30">
+            {filtered.length === normalizedAssets.length
+              ? `${normalizedAssets.length}`
+              : `${filtered.length} / ${normalizedAssets.length}`}{' '}
+            {t('itemsShown')}
+          </span>
+        </div>
 
-      <Modal open={showForm} onClose={() => setShowForm(false)} title={editAsset ? t('editAsset') : t('addAsset')}>
-        <div className="space-y-4">
-          <Input label={t('assetName')} value={form.name} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} error={errors.name} />
-          <div className="space-y-1"><label className="text-sm font-medium text-body">{t('category')}</label><select value={form.category} onChange={e => setForm(p => ({ ...p, category: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">{categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>{errors.category && <p className="text-xs text-red-400">{errors.category}</p>}</div>
-          <Input label={t('description')} value={form.description} onChange={e => setForm(p => ({ ...p, description: e.target.value }))} />
-          <Input label={t('quantity')} type="number" min="1" value={form.totalQuantity} onChange={e => setForm(p => ({ ...p, totalQuantity: parseInt(e.target.value) || 1 }))} error={errors.totalQuantity} />
-          {/* Photo upload */}
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-body">{t('photo')}</label>
-            {form.photo ? (
-              <div className="relative inline-block">
-                <img src={form.photo} alt="" className="w-24 h-24 rounded-xl object-cover" />
-                <button onClick={() => setForm(p => ({ ...p, photo: null }))} className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 rounded-full flex items-center justify-center text-white"><XIcon size={12} /></button>
-              </div>
-            ) : (
-              <button onClick={() => fileRef.current?.click()} className="flex items-center gap-2 px-4 py-3 rounded-xl bg-card-alt border border-dashed text-sm text-muted hover:text-heading hover:border-blue-500/30 transition-colors w-full">
-                <Camera size={18} />{t('addPhoto')}
-              </button>
-            )}
-            <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handlePhoto} />
+        <div className="flex items-center gap-2">
+          {canWrite && (
+            <button
+              type="button"
+              onClick={() => setShowCatMgmt(true)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card border text-xs font-bold text-body hover:text-heading transition-colors"
+            >
+              <Tag size={14} className="text-teal-500" />
+              {t('categoryMgmt')}
+            </button>
+          )}
+          {canWrite && (
+            <button
+              type="button"
+              onClick={openAdd}
+              className="hidden sm:flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-workshop-primary text-xs font-bold transition-all"
+            >
+              <Plus size={15} />
+              {t('addAsset')}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Search, Location Filter & Sort Bar */}
+      <div className="flex flex-col md:flex-row gap-2">
+        <div className="relative flex-1">
+          <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-teal-500 pointer-events-none" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('search')}
+            className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label={t('clearFilters')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-muted hover:text-heading"
+            >
+              <XIcon size={15} />
+            </button>
+          )}
+        </div>
+
+        <div className="flex gap-2">
+          {uniqueLocations.length > 0 && (
+            <div className="relative flex-1 md:w-52 shrink-0">
+              <MapPin size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-teal-500 pointer-events-none" />
+              <select
+                value={selectedLoc}
+                onChange={(e) => setSelectedLoc(e.target.value)}
+                aria-label={t('locationLabel')}
+                className="w-full pl-8 pr-3 py-2.5 rounded-xl bg-input border text-xs font-bold focus:outline-none focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="all">
+                  {t('allLocations')} ({uniqueLocations.length})
+                </option>
+                {uniqueLocations.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc} ({locationCounts[loc] || 0})
+                  </option>
+                ))}
+                {locationCounts.__none__ > 0 && (
+                  <option value="__none__">
+                    {t('noLocation')} ({locationCounts.__none__})
+                  </option>
+                )}
+              </select>
+            </div>
+          )}
+
+          <div className="relative w-36 sm:w-44 shrink-0">
+            <SlidersHorizontal size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-500 pointer-events-none" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-input border text-xs font-bold focus:outline-none focus:ring-2 focus:ring-amber-500"
+            >
+              <option value="name">{t('sortByName')}</option>
+              <option value="qty">{t('sortByQty')}</option>
+              <option value="avail">{t('sortByAvail')}</option>
+            </select>
           </div>
-          <div className="flex gap-3 pt-2"><Btn variant="secondary" className="flex-1" onClick={() => setShowForm(false)}>{t('cancel')}</Btn><Btn className="flex-1" onClick={handleSave}>{t('save')}</Btn></div>
+        </div>
+      </div>
+
+      {/* Illustrated Category Filter Pills */}
+      {categories.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1">
+          <button
+            type="button"
+            onClick={() => setSelectedCat('all')}
+            className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all ${
+              selectedCat === 'all'
+                ? 'btn-workshop-primary border-transparent'
+                : 'bg-card text-muted hover:text-heading'
+            }`}
+          >
+            {t('all')} <span className="font-mono-tech">({normalizedAssets.length})</span>
+          </button>
+          {categories.map((cat) => {
+            const count = categoryCounts[cat.id] || 0;
+            const active = selectedCat === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setSelectedCat(active ? 'all' : cat.id)}
+                className={`shrink-0 inline-flex items-center gap-1.5 pl-2 pr-3 py-1 rounded-full text-xs font-bold border transition-all ${
+                  active ? 'shadow-sm scale-[1.02]' : 'bg-card text-muted hover:text-heading'
+                }`}
+                style={
+                  active
+                    ? { backgroundColor: cat.color + '24', borderColor: cat.color, color: cat.color }
+                    : undefined
+                }
+              >
+                <CategoryIllustration category={cat} size={20} />
+                <span>{cat.name}</span>
+                <span className="font-mono-tech opacity-75">({count})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Asset Cards Grid */}
+      {normalizedAssets.length === 0 ? (
+        <EmptyState
+          message={t('noAssets')}
+          action={
+            canWrite && (
+              <Btn onClick={openAdd}>
+                <Plus size={16} />
+                {t('addAsset')}
+              </Btn>
+            )
+          }
+        />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          message={t('noMatchingAssets')}
+          action={
+            hasActiveFilter && (
+              <Btn
+                variant="secondary"
+                onClick={() => {
+                  setSearch('');
+                  setSelectedCat('all');
+                  setSelectedLoc('all');
+                  setSortBy('name');
+                }}
+              >
+                {t('clearFilters')}
+              </Btn>
+            )
+          }
+        />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {filtered.map((a) => {
+            const cat = categories.find((c) => c.id === a.category);
+            const catColor = cat?.color || '#64748b';
+            const avail = getAvailableQty(a, checkouts);
+            const outCount = a.totalQuantity - avail;
+
+            return (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => setSelectedAsset(a)}
+                className="relative overflow-hidden w-full text-left bg-card-alt rounded-2xl p-3.5 pl-4 border card-interactive flex items-center gap-3.5 group"
+              >
+                <span className="absolute left-0 top-0 bottom-0 w-1" style={{ backgroundColor: catColor }} />
+
+                {a.photo ? (
+                  <img
+                    src={a.photo}
+                    alt=""
+                    className="w-12 h-12 rounded-2xl object-cover shrink-0 border border-themed"
+                  />
+                ) : (
+                  <div
+                    className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border transition-transform group-hover:scale-105"
+                    style={{ backgroundColor: catColor + '16', borderColor: catColor + '35' }}
+                  >
+                    <CategoryIllustration category={cat} size={40} />
+                  </div>
+                )}
+
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-extrabold text-heading truncate group-hover:text-amber-500 transition-colors">
+                    {a.name}
+                  </p>
+
+                  {(a.location || a.description) && (
+                    <p className="text-xs text-muted truncate mt-0.5 flex items-center gap-1">
+                      {a.location && (
+                        <>
+                          <MapPin size={11} className="text-teal-500 shrink-0" />
+                          <span className="font-semibold text-body">{a.location}</span>
+                        </>
+                      )}
+                      {a.location && a.description && <span className="text-faint">·</span>}
+                      {a.description && <span className="truncate">{a.description}</span>}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                    {cat && <Badge color={cat.color}>{cat.name}</Badge>}
+                    <span
+                      className={`text-xs font-bold font-mono-tech ${
+                        avail > 0 ? 'text-emerald-500' : 'text-rose-500'
+                      }`}
+                    >
+                      {avail}/{a.totalQuantity} {t('availableQty')}
+                    </span>
+                    {outCount > 0 && (
+                      <span className="text-xs font-bold font-mono-tech text-amber-500">
+                        · {outCount} {t('checkedOutQty')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <ChevronRight size={17} className="text-faint group-hover:text-amber-500 transition-colors shrink-0" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {canWrite && (
+        <button
+          type="button"
+          onClick={openAdd}
+          aria-label={t('addAsset')}
+          className="sm:hidden fixed bottom-20 right-4 w-14 h-14 btn-workshop-primary rounded-2xl flex items-center justify-center text-white z-30"
+        >
+          <Plus size={24} />
+        </button>
+      )}
+
+      {renderAssetFormModal()}
+
+      {/* Category Management Modal */}
+      <Modal
+        open={showCatMgmt}
+        onClose={() => {
+          setShowCatMgmt(false);
+          setCatForm(null);
+        }}
+        title={t('categoryMgmt')}
+      >
+        <div className="space-y-3">
+          <div className="space-y-2 max-h-[45vh] overflow-y-auto pr-1">
+            {categories.map((c) => {
+              const usedBy = categoryCounts[c.id] || 0;
+              return (
+                <div key={c.id} className="flex items-center gap-3 bg-card-alt rounded-xl p-2.5 border">
+                  <div
+                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: c.color + '18' }}
+                  >
+                    <CategoryIllustration category={c} size={26} />
+                  </div>
+                  <span className="flex-1 text-sm text-heading font-semibold truncate">{c.name}</span>
+                  <span className="text-xs font-mono-tech text-faint">{usedBy}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatForm(c);
+                      setCatFormData({ name: c.name, color: c.color });
+                    }}
+                    className="p-1.5 rounded-lg text-muted hover:text-heading"
+                  >
+                    <Edit2 size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => requestDeleteCat(c.id)}
+                    className="p-1.5 rounded-lg text-muted hover:text-rose-500"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {catForm !== null ? (
+            <div className="space-y-3 pt-3 border-t border-themed">
+              <Input
+                label={t('categoryName')}
+                value={catFormData.name}
+                onChange={(e) => setCatFormData((p) => ({ ...p, name: e.target.value }))}
+                onKeyDown={(e) => e.key === 'Enter' && saveCat()}
+                autoFocus
+              />
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted">{t('color')}</label>
+                <div className="flex gap-2 flex-wrap">
+                  {TEAM_COLORS.map((clr) => (
+                    <button
+                      key={clr}
+                      type="button"
+                      onClick={() => setCatFormData((p) => ({ ...p, color: clr }))}
+                      className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                        catFormData.color === clr ? 'border-amber-400 scale-110' : 'border-transparent'
+                      }`}
+                      style={{ backgroundColor: clr }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="flex gap-2.5">
+                <Btn variant="secondary" className="flex-1" onClick={() => setCatForm(null)}>
+                  {t('cancel')}
+                </Btn>
+                <Btn className="flex-1" onClick={saveCat}>
+                  {t('save')}
+                </Btn>
+              </div>
+            </div>
+          ) : (
+            <Btn
+              variant="secondary"
+              className="w-full"
+              onClick={() => {
+                setCatForm({});
+                setCatFormData({ name: '', color: '#3b82f6' });
+              }}
+            >
+              <Plus size={16} />
+              {t('addCategory')}
+            </Btn>
+          )}
         </div>
       </Modal>
 
-      <Modal open={showCatMgmt} onClose={() => { setShowCatMgmt(false); setCatForm(null); }} title={t('categoryMgmt')}>
-        <div className="space-y-3">
-          {categories.map(c => (
-            <div key={c.id} className="flex items-center gap-3 bg-card-alt rounded-xl p-3 border">
-              <div className="w-4 h-4 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
-              <span className="flex-1 text-sm text-heading font-medium">{c.name}</span>
-              <button onClick={() => { setCatForm(c); setCatFormData({ name: c.name, color: c.color }); }} className="p-1 text-muted hover:text-heading"><Edit2 size={14} /></button>
-              <button onClick={() => deleteCat(c.id)} className="p-1 text-muted hover:text-red-400"><Trash2 size={14} /></button>
-            </div>
-          ))}
-          {catForm !== null ? (
-            <div className="space-y-3 pt-2 border-t border-themed">
-              <Input label={t('categoryName')} value={catFormData.name} onChange={e => setCatFormData(p => ({ ...p, name: e.target.value }))} />
-              <div className="space-y-1"><label className="text-sm font-medium text-body">{t('color')}</label><div className="flex gap-2 flex-wrap">{TEAM_COLORS.map(clr => (<button key={clr} onClick={() => setCatFormData(p => ({ ...p, color: clr }))} className={`w-8 h-8 rounded-full border-2 transition-transform ${catFormData.color === clr ? 'border-blue-400 scale-110' : 'border-transparent'}`} style={{ backgroundColor: clr }} />))}</div></div>
-              <div className="flex gap-3"><Btn variant="secondary" className="flex-1" onClick={() => setCatForm(null)}>{t('cancel')}</Btn><Btn className="flex-1" onClick={saveCat}>{t('save')}</Btn></div>
-            </div>
-          ) : (<Btn variant="secondary" className="w-full" onClick={() => { setCatForm({}); setCatFormData({ name: '', color: '#3b82f6' }); }}><Plus size={16} />{t('addCategory')}</Btn>)}
-        </div>
-      </Modal>
-      <ConfirmDialog open={!!confirmDel} onClose={() => setConfirmDel(null)} onConfirm={() => handleDelete(confirmDel)} message={t('confirmDelete')} t={t} />
+      <ConfirmDialog
+        open={!!confirmDel}
+        onClose={() => setConfirmDel(null)}
+        onConfirm={() => handleDelete(confirmDel)}
+        message={t('confirmDelete')}
+        t={t}
+      />
+      <ConfirmDialog
+        open={!!confirmDelCat}
+        onClose={() => setConfirmDelCat(null)}
+        onConfirm={() => confirmDeleteCat(confirmDelCat)}
+        message={t('confirmDelete')}
+        t={t}
+      />
     </div>
   );
 };

@@ -1,8 +1,8 @@
-import { initializeApp } from 'firebase/app';
-import { getDatabase } from 'firebase/database';
-import { getAuth } from 'firebase/auth';
+import { initializeApp, getApps } from '@firebase/app';
+import { getDatabase } from '@firebase/database';
+import { getAuth, initializeAuth, inMemoryPersistence } from '@firebase/auth';
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: "AIzaSyBtfqbdyZkSC8XrAR4JabrXymMha7QZtuA",
   authDomain: "workshop-manager-b1e10.firebaseapp.com",
   databaseURL: "https://workshop-manager-b1e10-default-rtdb.europe-west1.firebasedatabase.app",
@@ -15,3 +15,15 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 export const db = getDatabase(app);
 export const auth = getAuth(app);
+
+// Secondary in-memory auth client so Admin can create/rotate Leader & Member credentials without losing Admin session
+let provisionerAuthInstance = null;
+export const getProvisionerAuth = () => {
+  if (provisionerAuthInstance) return provisionerAuthInstance;
+  const existing = getApps().find((a) => a.name === 'role-provisioner');
+  const secondaryApp = existing || initializeApp(firebaseConfig, 'role-provisioner');
+  provisionerAuthInstance = existing
+    ? getAuth(secondaryApp)
+    : initializeAuth(secondaryApp, { persistence: inMemoryPersistence });
+  return provisionerAuthInstance;
+};
