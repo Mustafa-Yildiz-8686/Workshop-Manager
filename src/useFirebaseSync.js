@@ -4,6 +4,9 @@ import { ref, set, update, onValue, off, get } from '@firebase/database';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  signInAnonymously,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
   updatePassword,
   signOut,
   onAuthStateChanged,
@@ -12,7 +15,7 @@ import {
   LS,
   genId,
   ROLE_EMAILS,
-  getRoleFromEmail,
+  getRoleFromUser,
   computeRolePermissions,
   sanitizeRemoteCollection,
   toIdMap,
@@ -20,8 +23,39 @@ import {
 } from './helpers';
 
 const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
-// Low-privilege service credential used transparently when a Team Member joins by Room Code without typing a password
-const MEMBER_SERVICE_PASS = 'Wm_Member_Svc_2026!x9';
+const DEVICE_MEMBER_CRED_KEY = 'workshop_device_member_cred';
+
+const generateRandomHex = (byteLen = 16) => {
+  const bytes = new Uint8Array(byteLen);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  let out = '';
+  for (let i = 0; i < byteLen * 2; i++) out += Math.floor(Math.random() * 16).toString(16);
+  return out;
+};
+
+const createEphemeralDeviceCredential = () => {
+  const cred = {
+    email: `m_${generateRandomHex(10)}@member.workshop.local`,
+    secret: `Wm_${generateRandomHex(16)}!9A`,
+  };
+  LS.set(DEVICE_MEMBER_CRED_KEY, cred);
+  return cred;
+};
+
+const waitForAuthInit = () => {
+  if (typeof auth.authStateReady === 'function') {
+    return auth.authStateReady();
+  }
+  return new Promise((resolve) => {
+    const unsub = onAuthStateChanged(auth, () => {
+      unsub();
+      resolve();
+    });
+  });
+};
 
 const EMPTY_ROOM_STATE = {
   workshops: [],
@@ -48,7 +82,7 @@ const generateRoomCode = () => {
   return code;
 };
 
-const useFirebaseSync = ({ onRoomMissing }) => {
+const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
   const [roomCode, setRoomCode] = useState(() => {
     const saved = LS.get('workshop_room_code', null);
     return typeof saved === 'string' && ROOM_CODE_RE.test(saved) ? saved : null;
@@ -66,9 +100,13 @@ const useFirebaseSync = ({ onRoomMissing }) => {
   const initialLoadDone = useRef(false);
   const remoteStateRef = useRef({});
   const pendingPatchesRef = useRef({});
+  const pendingFullSetRef = useRef({});
   const flushTimersRef = useRef({});
+  const memberAuthInFlightRef = useRef(null);
   const onRoomMissingRef = useRef(onRoomMissing);
+  const onWriteErrorRef = useRef(onWriteError);
   onRoomMissingRef.current = onRoomMissing;
+  onWriteErrorRef.current = onWriteError;
 
   // Browser online/offline events
   useEffect(() => {
@@ -85,41 +123,88 @@ const useFirebaseSync = ({ onRoomMissing }) => {
   // Track Firebase Auth user & map to 3 roles ('member' | 'leader' | 'admin')
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setRole(user ? getRoleFromEmail(user.email) : null);
+      setRole(getRoleFromUser(user));
       setAuthReady(true);
     });
     return () => unsubscribe();
   }, []);
 
-  // Ensure a low-privilege Team Member session exists when entering a room without a password
+  // Ensure an isolated per-device Team Member session exists without any shared hardcoded password
   const ensureMemberSession = useCallback(async () => {
+    await waitForAuthInit();
     if (auth.currentUser) return true;
-    try {
-      await signInWithEmailAndPassword(auth, ROLE_EMAILS.member, MEMBER_SERVICE_PASS);
-      return true;
-    } catch (err) {
-      if (
-        err?.code === 'auth/user-not-found' ||
-        err?.code === 'auth/invalid-credential' ||
-        err?.code === 'auth/invalid-login-credentials'
-      ) {
+    if (memberAuthInFlightRef.current) return memberAuthInFlightRef.current;
+
+    const run = (async () => {
+      // 1. Prefer native Firebase Anonymous Auth (unique UID per browser, zero credentials)
+      try {
+        await signInAnonymously(auth);
+        return true;
+      } catch (anonErr) {
+        const code = anonErr?.code || '';
+        if (code !== 'auth/operation-not-allowed' && code !== 'auth/admin-restricted-operation') {
+          return false;
+        }
+      }
+
+      // 2. Fallback if Anonymous Auth provider isn't enabled in Firebase Console: unique random per-device credential
+      let cred = LS.get(DEVICE_MEMBER_CRED_KEY, null);
+      if (!cred?.email || !cred?.secret) {
+        cred = createEphemeralDeviceCredential();
         try {
-          await createUserWithEmailAndPassword(auth, ROLE_EMAILS.member, MEMBER_SERVICE_PASS);
+          await createUserWithEmailAndPassword(auth, cred.email, cred.secret);
           return true;
         } catch {
           return false;
         }
       }
-      return false;
-    }
+
+      try {
+        await signInWithEmailAndPassword(auth, cred.email, cred.secret);
+        return true;
+      } catch (err) {
+        if (
+          err?.code === 'auth/user-not-found' ||
+          err?.code === 'auth/invalid-credential' ||
+          err?.code === 'auth/invalid-login-credentials'
+        ) {
+          const fresh = createEphemeralDeviceCredential();
+          try {
+            await createUserWithEmailAndPassword(auth, fresh.email, fresh.secret);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      }
+    })();
+
+    memberAuthInFlightRef.current = run.finally(() => {
+      memberAuthInFlightRef.current = null;
+    });
+    return memberAuthInFlightRef.current;
   }, []);
 
-  // Auto-establish member session if user reloaded with an active roomCode but no auth token
+  // Auto-establish & retry member session if in a room with no auth token (e.g. reload or after network drop during lockRole)
   useEffect(() => {
-    if (roomCode && authReady && !role) {
-      ensureMemberSession();
-    }
-  }, [roomCode, authReady, role, ensureMemberSession]);
+    if (!roomCode || !authReady || role || !browserOnline) return;
+    let cancelled = false;
+    let retryTimer = null;
+
+    const attempt = async () => {
+      const ok = await ensureMemberSession();
+      if (!cancelled && !ok && !auth.currentUser) {
+        retryTimer = setTimeout(attempt, 3000);
+      }
+    };
+    attempt();
+
+    return () => {
+      cancelled = true;
+      clearTimeout(retryTimer);
+    };
+  }, [roomCode, authReady, role, browserOnline, fbConnected, ensureMemberSession]);
 
   // Track real Firebase RTDB WebSocket connection when syncing
   useEffect(() => {
@@ -152,42 +237,74 @@ const useFirebaseSync = ({ onRoomMissing }) => {
 
   const isOnline = browserOnline && fbConnected;
 
-  // Schedule a lossless debounced write (accumulates per-ID patches across rapid edits)
-  const scheduleWrite = useCallback((code, path, diff) => {
-    if (!code || diff.mode === 'noop') return;
-    const dbRef = ref(db, `rooms/${code}/${path}`);
+  // Authoritative rollback when Firebase rejects a write (e.g. validation rule or permission error)
+  const rollbackRejectedWrite = useCallback(async (code, path, err) => {
+    console.error(`Sync write rejected on ${path}:`, err);
+    onWriteErrorRef.current?.(path, err);
+    try {
+      const snap = await get(ref(db, `rooms/${code}/${path}`));
+      const { items, isKeyedById, mapById } = sanitizeRemoteCollection(snap.val(), path);
+      remoteStateRef.current[path] = { mapById, isKeyedById, json: JSON.stringify(mapById) };
+      setRoomState((prev) => ({ ...prev, [path]: items }));
+    } catch {
+      // Listener will reconcile on next reconnect
+    }
+  }, []);
 
-    if (diff.mode === 'set') {
+  // Schedule a lossless debounced write (preserves pending legacy array-to-map upgrades across rapid <220ms edits)
+  const scheduleWrite = useCallback(
+    (code, path, diff) => {
+      if (!code || diff.mode === 'noop') return;
+      const dbRef = ref(db, `rooms/${code}/${path}`);
+
+      if (diff.mode === 'set' || pendingFullSetRef.current[path]) {
+        const baseMap =
+          diff.mode === 'set'
+            ? { ...diff.payload }
+            : { ...pendingFullSetRef.current[path] };
+        if (diff.mode === 'update') {
+          for (const [id, val] of Object.entries(diff.payload)) {
+            if (val === null) delete baseMap[id];
+            else baseMap[id] = val;
+          }
+        }
+        pendingFullSetRef.current[path] = baseMap;
+        delete pendingPatchesRef.current[path];
+        clearTimeout(flushTimersRef.current[path]);
+
+        flushTimersRef.current[path] = setTimeout(() => {
+          const fullMap = pendingFullSetRef.current[path];
+          delete pendingFullSetRef.current[path];
+          set(dbRef, fullMap && Object.keys(fullMap).length > 0 ? fullMap : null).catch((err) => {
+            rollbackRejectedWrite(code, path, err);
+          });
+        }, 220);
+        return;
+      }
+
+      pendingPatchesRef.current[path] = {
+        ...(pendingPatchesRef.current[path] || {}),
+        ...diff.payload,
+      };
       clearTimeout(flushTimersRef.current[path]);
-      delete pendingPatchesRef.current[path];
       flushTimersRef.current[path] = setTimeout(() => {
-        set(dbRef, Object.keys(diff.payload).length > 0 ? diff.payload : null).catch((err) => {
-          console.error(`Sync set error on ${path}:`, err);
+        const patchToFlush = pendingPatchesRef.current[path];
+        delete pendingPatchesRef.current[path];
+        if (!patchToFlush || Object.keys(patchToFlush).length === 0) return;
+        update(dbRef, patchToFlush).catch((err) => {
+          rollbackRejectedWrite(code, path, err);
         });
       }, 220);
-      return;
-    }
-
-    pendingPatchesRef.current[path] = {
-      ...(pendingPatchesRef.current[path] || {}),
-      ...diff.payload,
-    };
-    clearTimeout(flushTimersRef.current[path]);
-    flushTimersRef.current[path] = setTimeout(() => {
-      const patchToFlush = pendingPatchesRef.current[path];
-      delete pendingPatchesRef.current[path];
-      if (!patchToFlush || Object.keys(patchToFlush).length === 0) return;
-      update(dbRef, patchToFlush).catch((err) => {
-        console.error(`Sync update error on ${path}:`, err);
-      });
-    }, 220);
-  }, []);
+    },
+    [rollbackRejectedWrite]
+  );
 
   // Leave room: wipes ALL room data from memory & disk and resets computer back to isolated Local State
   const leaveRoom = useCallback(async (keepAdminAuth = false) => {
     Object.values(flushTimersRef.current).forEach(clearTimeout);
     flushTimersRef.current = {};
     pendingPatchesRef.current = {};
+    pendingFullSetRef.current = {};
     remoteStateRef.current = {};
     initialLoadDone.current = false;
 
@@ -341,6 +458,7 @@ const useFirebaseSync = ({ onRoomMissing }) => {
       Object.values(flushTimersRef.current).forEach(clearTimeout);
       flushTimersRef.current = {};
       pendingPatchesRef.current = {};
+      pendingFullSetRef.current = {};
       initialLoadDone.current = false;
     };
   }, [roomCode, authReady, role, leaveRoom]);
@@ -397,7 +515,6 @@ const useFirebaseSync = ({ onRoomMissing }) => {
   useEffect(() => { pushRoomCollection('teams', roomState.teams); }, [roomState.teams, pushRoomCollection]);
   useEffect(() => { pushRoomCollection('checkouts', roomState.checkouts); }, [roomState.checkouts, pushRoomCollection]);
   useEffect(() => { pushRoomCollection('trash', roomState.trash); }, [roomState.trash, pushRoomCollection]);
-  useEffect(() => { pushRoomCollection('logs', roomState.logs); }, [roomState.logs, pushRoomCollection]);
 
   // Keep lightweight `/roomMeta/<CODE>` summary updated when Admin or Leader modifies counts
   useEffect(() => {
@@ -440,10 +557,10 @@ const useFirebaseSync = ({ onRoomMissing }) => {
   const setRoomCheckouts = useMemo(() => makeRoomSetter('checkouts'), [makeRoomSetter]);
   const setRoomTrash = useMemo(() => makeRoomSetter('trash'), [makeRoomSetter]);
 
-  // Append an audit log entry inside the active room (capped at latest 80 entries)
+  // Append-only audit log entry inside the active room (safe for non-admin append-only RTDB rules)
   const logRoomActivity = useCallback(
     (action, target = '', detail = '') => {
-      if (!roomCode || !role) return;
+      if (!roomCode || !role || !isOnline) return;
       const entry = {
         id: genId(),
         action: String(action).slice(0, 60),
@@ -452,13 +569,30 @@ const useFirebaseSync = ({ onRoomMissing }) => {
         detail: String(detail || '').slice(0, 200),
         timestamp: new Date().toISOString(),
       };
-      setRoomState((prev) => {
-        const trimmed = [entry, ...(prev.logs || [])].slice(0, 80);
-        return { ...prev, logs: trimmed };
+      setRoomState((prev) => ({
+        ...prev,
+        logs: [entry, ...(prev.logs || [])].slice(0, 100),
+      }));
+      set(ref(db, `rooms/${roomCode}/logs/${entry.id}`), entry).catch((err) => {
+        console.error('Audit log append failed:', err);
       });
     },
-    [roomCode, role]
+    [roomCode, role, isOnline]
   );
+
+  // Admin-only: Clear all room activity logs
+  const clearRoomLogs = useCallback(async () => {
+    if (!roomCode || role !== 'admin') return false;
+    try {
+      await set(ref(db, `rooms/${roomCode}/logs`), null);
+      remoteStateRef.current.logs = { mapById: {}, isKeyedById: true, json: '{}' };
+      setRoomState((prev) => ({ ...prev, logs: [] }));
+      return true;
+    } catch (err) {
+      onWriteErrorRef.current?.('logs', err);
+      return false;
+    }
+  }, [roomCode, role]);
 
   // Authenticate as Team Leader ('leader') or Admin ('admin') using their respective password
   const signInAsRole = useCallback(async (targetRole, password) => {
@@ -524,8 +658,8 @@ const useFirebaseSync = ({ onRoomMissing }) => {
     }
   }, []);
 
-  // Admin operation: Rotate Admin Password
-  const changeAdminPassword = useCallback(async (newPassword) => {
+  // Admin operation: Rotate Admin Password (supports optional re-auth when session is old)
+  const changeAdminPassword = useCallback(async (newPassword, currentPassword = '') => {
     if (!auth.currentUser || auth.currentUser.email !== ROLE_EMAILS.admin) {
       return { success: false, error: 'Admin privileges required' };
     }
@@ -534,9 +668,23 @@ const useFirebaseSync = ({ onRoomMissing }) => {
       return { success: false, error: 'min_length' };
     }
     try {
+      if (String(currentPassword || '').trim()) {
+        const credential = EmailAuthProvider.credential(ROLE_EMAILS.admin, String(currentPassword).trim());
+        await reauthenticateWithCredential(auth.currentUser, credential);
+      }
       await updatePassword(auth.currentUser, cleanPass);
       return { success: true };
     } catch (err) {
+      if (err?.code === 'auth/requires-recent-login') {
+        return { success: false, error: 'requires_recent_login' };
+      }
+      if (
+        err?.code === 'auth/wrong-password' ||
+        err?.code === 'auth/invalid-credential' ||
+        err?.code === 'auth/invalid-login-credentials'
+      ) {
+        return { success: false, error: 'wrong_password' };
+      }
       return { success: false, error: err.message };
     }
   }, []);
@@ -654,6 +802,7 @@ const useFirebaseSync = ({ onRoomMissing }) => {
     setRoomCheckouts,
     setRoomTrash,
     logRoomActivity,
+    clearRoomLogs,
     isOnline,
     syncStatus,
     syncEnabled: !!roomCode,

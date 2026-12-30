@@ -173,9 +173,20 @@ const translations = {
     logsEmpty: "No activity recorded in this room yet",
     clearLogsBtn: "Clear Logs",
     noActiveRoomForTab: "Join a cloud room first to manage its room-level trash, settings, and activity logs.",
-    // Offline
+    // Offline & Error Handling
     online: "Online", offline: "Offline",
     offlineReadOnly: "Offline — view-only mode until connection returns",
+    syncWriteFailed: "Could not save change to cloud — reverted to server state",
+    storageFullError: "Browser storage is full! Export a JSON backup or remove large photos.",
+    logsCleared: "Activity logs cleared",
+    importConfirmTitle: "Confirm JSON Import",
+    importTargetLabel: "Destination",
+    importSelectRoomLabel: "Select room from backup",
+    importOverwriteWarn: "Existing data in the destination above will be replaced by this backup.",
+    importConfirmBtn: "Overwrite & Import",
+    currentAdminPassPlaceholder: "Current Admin password (if session expired)",
+    adminPassRequiresRecentLogin: "For security, enter your current Admin password first to set a new password.",
+    openTrashBtn: "Trash",
   },
   tr: {
     dashboard: "Panel", assets: "Ekipmanlar", checkout: "Zimmet", teams: "Ekipler", history: "Geçmiş",
@@ -351,9 +362,20 @@ const translations = {
     logsEmpty: "Bu odada henüz kayıtlı işlem bulunmuyor",
     clearLogsBtn: "Kayıtları Temizle",
     noActiveRoomForTab: "Oda bazlı çöp kutusu, üye ayarları ve aktivite kaydı için önce bir odaya katılın.",
-    // Offline
+    // Offline & Error Handling
     online: "Çevrimiçi", offline: "Çevrimdışı",
     offlineReadOnly: "Çevrimdışı — bağlantı kurulana kadar salt okunur mod",
+    syncWriteFailed: "Değişiklik buluta kaydedilemedi — sunucu durumuna geri alındı",
+    storageFullError: "Tarayıcı depolama alanı doldu! JSON yedeği alın veya büyük fotoğrafları kaldırın.",
+    logsCleared: "Aktivite kayıtları temizlendi",
+    importConfirmTitle: "JSON Yedeği Yüklemeyi Onayla",
+    importTargetLabel: "Yüklenecek Hedef",
+    importSelectRoomLabel: "Yedek içinden yüklenecek odayı seçin",
+    importOverwriteWarn: "Yukarıdaki hedefte bulunan mevcut verilerin üzerine bu yedek yazılacaktır.",
+    importConfirmBtn: "Üzerine Yaz ve Yükle",
+    currentAdminPassPlaceholder: "Mevcut Admin şifresi (oturum eskiyse gerekli)",
+    adminPassRequiresRecentLogin: "Güvenlik nedeniyle şifre değiştirmek için mevcut Admin şifrenizi de girin.",
+    openTrashBtn: "Çöp Kutusu",
   },
 };
 

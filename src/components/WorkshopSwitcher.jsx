@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Plus, Edit2, Trash2, ChevronDown } from 'lucide-react';
 import { Modal, ConfirmDialog, Btn, Input } from './UI';
-import { genId, WORKSHOP_COLORS } from '../helpers';
+import { genId, WORKSHOP_COLORS, FIELD_LIMITS } from '../helpers';
 
 const WorkshopSwitcher = ({
   workshops,
@@ -50,14 +50,15 @@ const WorkshopSwitcher = ({
   };
 
   const handleSave = () => {
-    if (!form.name.trim()) return;
+    const cleanName = form.name.trim().slice(0, FIELD_LIMITS.workshopName);
+    if (!cleanName) return;
     if (editWs) {
       setWorkshops((p) =>
-        p.map((w) => (w.id === editWs.id ? { ...w, name: form.name.trim(), color: form.color } : w))
+        p.map((w) => (w.id === editWs.id ? { ...w, name: cleanName, color: form.color } : w))
       );
       showToast(t('workshopUpdated'));
     } else {
-      const newWs = { id: genId(), name: form.name.trim(), color: form.color, createdAt: new Date().toISOString() };
+      const newWs = { id: genId(), name: cleanName, color: form.color, createdAt: new Date().toISOString() };
       setWorkshops((p) => [...p, newWs]);
       setActiveWorkshopId(newWs.id);
       showToast(t('workshopAdded'));
@@ -155,6 +156,7 @@ const WorkshopSwitcher = ({
           <Input
             label={t('workshopName')}
             value={form.name}
+            maxLength={FIELD_LIMITS.workshopName}
             onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
             onKeyDown={(e) => e.key === 'Enter' && handleSave()}
             autoFocus

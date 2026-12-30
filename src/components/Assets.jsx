@@ -1,7 +1,7 @@
 import React, { useState, useRef, useMemo, useEffect, useId, useCallback } from 'react';
 import {
   Search, ChevronLeft, ChevronRight, Plus, Edit2, Trash2,
-  Camera, X as XIcon, MapPin, ClipboardList, SlidersHorizontal, Tag
+  Camera, X as XIcon, MapPin, ClipboardList, SlidersHorizontal, Tag, RotateCcw
 } from 'lucide-react';
 import { Modal, ConfirmDialog, Badge, Input, Btn, EmptyState } from './UI';
 import { CategoryIllustration } from './Illustrations';
@@ -11,6 +11,7 @@ import {
   fmtDate,
   today,
   TEAM_COLORS,
+  FIELD_LIMITS,
   matchesAssetSearch,
   migrateAssetToV3,
   getUniqueLocations,
@@ -153,6 +154,10 @@ const AssetsScreen = ({
   activeWorkshopId,
   canWrite,
   canCheckout = true,
+  trash = [],
+  canRestoreTrash = false,
+  onRestoreTrashItem,
+  onEmptyTrash,
 }) => {
   const [search, setSearch] = useState('');
   const [selectedCat, setSelectedCat] = useState('all');
@@ -162,6 +167,7 @@ const AssetsScreen = ({
   const [showForm, setShowForm] = useState(false);
   const [editAsset, setEditAsset] = useState(null);
   const [showCatMgmt, setShowCatMgmt] = useState(false);
+  const [showTrashModal, setShowTrashModal] = useState(false);
   const [catForm, setCatForm] = useState(null);
   const [catFormData, setCatFormData] = useState({ name: '', color: '#3b82f6' });
   const [confirmDel, setConfirmDel] = useState(null);
@@ -341,10 +347,10 @@ const AssetsScreen = ({
   const handleSave = () => {
     if (!validate()) return;
     const cleaned = {
-      name: form.name.trim(),
+      name: form.name.trim().slice(0, FIELD_LIMITS.assetName),
       category: form.category,
-      location: form.location.trim(),
-      description: form.description.trim(),
+      location: form.location.trim().slice(0, FIELD_LIMITS.location),
+      description: form.description.trim().slice(0, FIELD_LIMITS.description),
       totalQuantity: Math.max(1, parseInt(form.totalQuantity, 10) || 1),
       ...(form.photo ? { photo: form.photo } : {}),
     };
@@ -404,7 +410,7 @@ const AssetsScreen = ({
 
   const saveCat = () => {
     if (!catFormData.name.trim()) return;
-    const trimmed = catFormData.name.trim();
+    const trimmed = catFormData.name.trim().slice(0, FIELD_LIMITS.categoryName);
     if (catForm?.id) {
       setCategories((p) => p.map((c) => (c.id === catForm.id ? { ...c, name: trimmed, color: catFormData.color } : c)));
       onLogActivity?.('category_updated', trimmed);
@@ -441,6 +447,7 @@ const AssetsScreen = ({
         <Input
           label={t('assetName')}
           value={form.name}
+          maxLength={FIELD_LIMITS.assetName}
           onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
           error={errors.name}
           autoFocus
@@ -468,6 +475,7 @@ const AssetsScreen = ({
             label={t('locationLabel')}
             list={locDatalistId}
             placeholder={t('locationPlaceholder')}
+            maxLength={FIELD_LIMITS.location}
             value={form.location}
             onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))}
           />
@@ -482,6 +490,7 @@ const AssetsScreen = ({
         <Input
           label={t('description')}
           placeholder={t('descriptionHint')}
+          maxLength={FIELD_LIMITS.description}
           value={form.description}
           onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
         />
@@ -727,6 +736,22 @@ const AssetsScreen = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {canRestoreTrash && (
+            <button
+              type="button"
+              onClick={() => setShowTrashModal(true)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card border text-xs font-bold text-body hover:text-heading transition-colors"
+              title={t('trashTitle')}
+            >
+              <RotateCcw size={14} className="text-amber-500" />
+              <span className="hidden sm:inline">{t('openTrashBtn')}</span>
+              {trash.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono-tech font-bold bg-amber-500/18 text-amber-500">
+                  {trash.length}
+                </span>
+              )}
+            </button>
+          )}
           {canWrite && (
             <button
               type="button"
@@ -985,6 +1010,7 @@ const AssetsScreen = ({
               <Input
                 label={t('categoryName')}
                 value={catFormData.name}
+                maxLength={FIELD_LIMITS.categoryName}
                 onChange={(e) => setCatFormData((p) => ({ ...p, name: e.target.value }))}
                 onKeyDown={(e) => e.key === 'Enter' && saveCat()}
                 autoFocus
@@ -1026,6 +1052,49 @@ const AssetsScreen = ({
               <Plus size={16} />
               {t('addCategory')}
             </Btn>
+          )}
+        </div>
+      </Modal>
+
+      {/* Trash Modal accessible to both Team Leaders and Admins */}
+      <Modal open={showTrashModal} onClose={() => setShowTrashModal(false)} title={t('trashTitle')}>
+        <div className="space-y-3">
+          {trash.length === 0 ? (
+            <p className="text-xs text-faint py-4 text-center">{t('trashEmpty')}</p>
+          ) : (
+            <>
+              {onEmptyTrash && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={onEmptyTrash}
+                    className="text-xs font-bold text-rose-500 hover:underline"
+                  >
+                    {t('emptyTrashBtn')}
+                  </button>
+                </div>
+              )}
+              <div className="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
+                {trash.map((item) => (
+                  <div key={item.id} className="flex items-center justify-between gap-2 bg-card-alt rounded-xl p-3 border">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-heading truncate">{item.name}</p>
+                      <p className="text-[11px] text-faint truncate">
+                        {item.location ? `${item.location} · ` : ''}
+                        {fmtDate(item.deletedAt, lang)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onRestoreTrashItem?.(item)}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 text-xs font-bold shrink-0"
+                    >
+                      {t('restoreBtn')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
         </div>
       </Modal>

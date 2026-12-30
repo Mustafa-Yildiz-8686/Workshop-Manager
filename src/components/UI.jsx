@@ -45,20 +45,7 @@ export const Modal = ({ open, onClose, title, size = 'md', children }) => {
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (open) {
-      if (!dialog.open) {
-        dialog.showModal();
-      }
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
+    if (!open || !dialog) return;
 
     const handleNativeClose = () => {
       dialog.returnValue = '';
@@ -82,13 +69,28 @@ export const Modal = ({ open, onClose, title, size = 'md', children }) => {
       cleanupFallback = () => dialog.removeEventListener('click', handleBackdropClick);
     }
 
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+
     return () => {
       dialog.removeEventListener('close', handleNativeClose);
       cleanupFallback?.();
+      if (dialog.open) {
+        dialog.close();
+      }
     };
-  }, []);
+  }, [open]);
 
   if (!open) return null;
+
+  const requestClose = () => {
+    if (dialogRef.current?.open) {
+      dialogRef.current.close();
+    } else {
+      onCloseRef.current?.();
+    }
+  };
 
   return (
     <dialog
@@ -105,7 +107,7 @@ export const Modal = ({ open, onClose, title, size = 'md', children }) => {
         </h1>
         <button
           type="button"
-          onClick={() => dialogRef.current?.close()}
+          onClick={requestClose}
           aria-label="Close"
           className="p-1.5 rounded-xl bg-hover text-muted hover:text-heading transition-colors"
         >
@@ -125,17 +127,8 @@ export const ConfirmDialog = ({ open, onClose, onConfirm, message, t }) => {
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
+    if (!open || !dialog) return;
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
     const handleNativeClose = () => {
       dialog.returnValue = '';
       onCloseRef.current?.();
@@ -158,13 +151,28 @@ export const ConfirmDialog = ({ open, onClose, onConfirm, message, t }) => {
       cleanupFallback = () => dialog.removeEventListener('click', handleBackdropClick);
     }
 
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+
     return () => {
       dialog.removeEventListener('close', handleNativeClose);
       cleanupFallback?.();
+      if (dialog.open) {
+        dialog.close();
+      }
     };
-  }, []);
+  }, [open]);
 
   if (!open) return null;
+
+  const requestClose = () => {
+    if (dialogRef.current?.open) {
+      dialogRef.current.close();
+    } else {
+      onCloseRef.current?.();
+    }
+  };
 
   return (
     <dialog
@@ -188,7 +196,7 @@ export const ConfirmDialog = ({ open, onClose, onConfirm, message, t }) => {
           <button
             type="button"
             autoFocus
-            onClick={() => dialogRef.current?.close()}
+            onClick={requestClose}
             className="flex-1 py-2.5 rounded-xl bg-btn-sec text-sm font-semibold transition-colors"
           >
             {t('cancel')}

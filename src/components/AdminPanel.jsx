@@ -45,6 +45,7 @@ const AdminPanel = ({
   const [confirmDelRoom, setConfirmDelRoom] = useState(null);
 
   const [newLeaderPass, setNewLeaderPass] = useState('');
+  const [currentAdminPass, setCurrentAdminPass] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
   const [roleBusy, setRoleBusy] = useState(false);
   const [migratingCloud, setMigratingCloud] = useState(false);
@@ -152,11 +153,18 @@ const AdminPanel = ({
       return;
     }
     setRoleBusy(true);
-    const res = await onChangeAdminPassword(newAdminPass.trim());
+    const res = await onChangeAdminPassword(newAdminPass.trim(), currentAdminPass.trim());
     setRoleBusy(false);
     if (res?.success) {
+      setCurrentAdminPass('');
       setNewAdminPass('');
       showToast(t('adminPassUpdated'));
+    } else if (res?.error === 'requires_recent_login') {
+      showToast(t('adminPassRequiresRecentLogin'), 'error');
+    } else if (res?.error === 'wrong_password') {
+      showToast(t('wrongPassword'), 'error');
+    } else if (res?.error === 'min_length') {
+      showToast(t('passwordMinLength'), 'error');
     } else {
       showToast(res?.error || 'Error', 'error');
     }
@@ -389,6 +397,13 @@ const AdminPanel = ({
                     <Badge color="#f59e0b">{t('roleAdmin')}</Badge>
                     <h3 className="text-sm font-bold text-heading">{t('changeAdminPassTitle')}</h3>
                   </div>
+                  <input
+                    type="password"
+                    value={currentAdminPass}
+                    onChange={(e) => setCurrentAdminPass(e.target.value)}
+                    placeholder={t('currentAdminPassPlaceholder')}
+                    className="w-full px-3.5 py-2 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
                   <div className="flex gap-2">
                     <input
                       type="password"

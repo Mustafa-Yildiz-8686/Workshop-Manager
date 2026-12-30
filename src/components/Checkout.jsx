@@ -3,7 +3,7 @@ import { Search, ChevronLeft, RotateCcw, MapPin, ArrowRight } from 'lucide-react
 import { Badge, Btn, Input, EmptyState, ConfirmDialog } from './UI';
 import { CategoryIllustration } from './Illustrations';
 import {
-  genId, today, addDays, daysDiff, fmtDate,
+  genId, today, addDays, daysDiff, fmtDate, FIELD_LIMITS,
   matchesAssetSearch, extractLocation, getAvailableQty
 } from '../helpers';
 
@@ -138,7 +138,7 @@ const CheckoutScreen = ({
       dueDate: addDays(now, dur).toISOString(),
       returnedDate: null,
       status: 'active',
-      notes: notes.trim(),
+      notes: notes.trim().slice(0, FIELD_LIMITS.notes),
       workshopId: activeWorkshopId,
     };
     setCheckouts((p) => [...p, co]);
@@ -536,6 +536,7 @@ const CheckoutScreen = ({
             <label className="block text-xs font-bold uppercase tracking-wider text-muted">{t('notes')}</label>
             <textarea
               value={notes}
+              maxLength={FIELD_LIMITS.notes}
               onChange={(e) => setNotes(e.target.value)}
               rows={2}
               className="w-full px-3.5 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 resize-none"

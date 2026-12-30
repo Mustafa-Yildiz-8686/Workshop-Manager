@@ -15,13 +15,16 @@ import {
   getAvailableQty,
   getCheckedOutQty,
   getRoleFromEmail,
+  getRoleFromUser,
   computeRolePermissions,
   sanitizePhoto,
   sanitizeColor,
+  inspectImportRooms,
   parseAndSanitizeImport,
   sanitizeRemoteCollection,
   computeCollectionDiff,
   toIdMap,
+  LS,
 } from '../src/helpers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -96,7 +99,20 @@ test('3-role permissions matrix enforces Member, Team Leader, and Admin boundari
   assert.equal(getRoleFromEmail('admin@workshop.local'), 'admin');
   assert.equal(getRoleFromEmail('leader@workshop.local'), 'leader');
   assert.equal(getRoleFromEmail('member@workshop.local'), 'member');
+  assert.equal(getRoleFromEmail('m_a1b2c3d4@member.workshop.local'), 'member');
   assert.equal(getRoleFromEmail('random@example.com'), null);
+  assert.equal(getRoleFromUser({ isAnonymous: true, email: null }), 'member');
+  assert.equal(getRoleFromUser(null), null);
+
+  // Unauthenticated room state (e.g. network dropped during lockRole) MUST NOT allow checkouts
+  const unauthedRoom = computeRolePermissions({
+    role: null,
+    syncEnabled: true,
+    isOnline: true,
+    roomSettings: { allowMemberCheckout: true },
+  });
+  assert.equal(unauthedRoom.canCheckout, false);
+  assert.equal(unauthedRoom.canEditInventory, false);
 
   // Team Member in room: can checkout (unless disabled), cannot edit inventory/teams/workshops/admin
   const memberPerms = computeRolePermissions({
@@ -242,4 +258,56 @@ test('i18n EN and TR dictionaries have 100% key parity and no empty translations
     assert.ok(String(translations.en[k]).trim().length > 0, `Empty EN key: ${k}`);
     assert.ok(String(translations.tr[k]).trim().length > 0, `Empty TR key: ${k}`);
   }
+});
+
+test('multi-room import honors preferredRoomCode and LS reports storage quota errors', () => {
+  const multiRoomPayload = {
+    rooms: {
+      ROOMAA: {
+        workshops: [{ id: 'w1', name: 'Small WS', color: '#3b82f6' }],
+        assets: [{ id: 'a1', name: 'Drill', category: 'c1', totalQuantity: 1 }],
+      },
+      ROOMBB: {
+        workshops: [{ id: 'w2', name: 'Big WS', color: '#f59e0b' }],
+        assets: [
+          { id: 'b1', name: 'Motor 1', category: 'c1', totalQuantity: 2 },
+          { id: 'b2', name: 'Motor 2', category: 'c1', totalQuantity: 4 },
+        ],
+      },
+    },
+  };
+
+  const info = inspectImportRooms(multiRoomPayload);
+  assert.equal(info.isMultiRoom, true);
+  assert.equal(info.rooms.length, 2);
+
+  // Requesting ROOMAA must load ROOMAA even though ROOMBB has more assets
+  const picked = parseAndSanitizeImport(multiRoomPayload, 'Default', 'ROOMAA');
+  assert.equal(picked.importedRoomCode, 'ROOMAA');
+  assert.equal(picked.assets.length, 1);
+  assert.equal(picked.assets[0].name, 'Drill');
+
+  // Requesting a non-existent room code must throw instead of silently loading ROOMBB
+  assert.throws(() => parseAndSanitizeImport(multiRoomPayload, 'Default', 'MISSING'));
+
+  // QuotaExceededError notification check
+  const prevStorage = globalThis.localStorage;
+  let quotaKey = null;
+  LS.onQuotaError((key) => {
+    quotaKey = key;
+  });
+  globalThis.localStorage = {
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+  };
+  assert.equal(LS.set('workshop_local_assets', [{ id: 'x' }]), false);
+  assert.equal(quotaKey, 'workshop_local_assets');
+  LS.onQuotaError(null);
+  globalThis.localStorage = prevStorage;
+});
+
+test('source files contain no hardcoded password constants', () => {
+  const syncSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'useFirebaseSync.js'), 'utf8');
+  assert.equal(/PASS(?:WORD)?\s*=\s*['"][^'"]+['"]/i.test(syncSrc), false);
 });

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Trash2, Cloud, Upload, Globe, Sun, Moon, Shield } from 'lucide-react';
 import { Btn, Input } from './UI';
 import { CategoryIllustration } from './Illustrations';
-import { genId, TEAM_COLORS, WORKSHOP_COLORS, SEED_CATEGORIES } from '../helpers';
+import { genId, TEAM_COLORS, WORKSHOP_COLORS, SEED_CATEGORIES, FIELD_LIMITS } from '../helpers';
 
 const HERO_ART = `${import.meta.env.BASE_URL}illustrations/workbench-hero.webp`;
 const BRAND_CREST = `${import.meta.env.BASE_URL}illustrations/brand-crest.webp`;
@@ -29,8 +29,9 @@ const FirstRunWizard = ({
   const [assetForm, setAssetForm] = useState({ name: '', location: '', category: SEED_CATEGORIES[0]?.id || '', totalQuantity: 1 });
 
   const addTeam = () => {
-    if (!teamForm.name.trim()) return;
-    const newTeam = { id: genId(), name: teamForm.name.trim(), color: teamForm.color, members: [] };
+    const clean = teamForm.name.trim().slice(0, FIELD_LIMITS.teamName);
+    if (!clean) return;
+    const newTeam = { id: genId(), name: clean, color: teamForm.color, members: [] };
     setWizTeams((p) => [...p, newTeam]);
     setTeamForm({ name: '', color: TEAM_COLORS[(wizTeams.length + 1) % TEAM_COLORS.length] });
   };
@@ -38,7 +39,7 @@ const FirstRunWizard = ({
   const removeTeam = (id) => setWizTeams((p) => p.filter((t2) => t2.id !== id));
 
   const addMember = (teamId) => {
-    const name = (memberInputs[teamId] || '').trim();
+    const name = (memberInputs[teamId] || '').trim().slice(0, FIELD_LIMITS.memberName);
     if (!name) return;
     setWizTeams((p) =>
       p.map((t2) => (t2.id === teamId ? { ...t2, members: [...t2.members, { id: genId(), name }] } : t2))
@@ -53,16 +54,17 @@ const FirstRunWizard = ({
   };
 
   const addAsset = () => {
-    if (!assetForm.name.trim()) return;
+    const cleanName = assetForm.name.trim().slice(0, FIELD_LIMITS.assetName);
+    if (!cleanName) return;
     setWizAssets((p) => [
       ...p,
       {
         id: genId(),
-        name: assetForm.name.trim(),
+        name: cleanName,
         category: assetForm.category,
-        location: assetForm.location.trim(),
+        location: assetForm.location.trim().slice(0, FIELD_LIMITS.location),
         description: '',
-        totalQuantity: assetForm.totalQuantity,
+        totalQuantity: Math.max(1, parseInt(assetForm.totalQuantity, 10) || 1),
         createdAt: new Date().toISOString(),
       },
     ]);
@@ -72,7 +74,7 @@ const FirstRunWizard = ({
   const removeAsset = (id) => setWizAssets((p) => p.filter((a) => a.id !== id));
 
   const finish = () => {
-    const wsName = wizWorkshop.name.trim() || t('defaultWorkshop');
+    const wsName = wizWorkshop.name.trim().slice(0, FIELD_LIMITS.workshopName) || t('defaultWorkshop');
     const workshop = { id: genId(), name: wsName, color: wizWorkshop.color, createdAt: new Date().toISOString() };
     onComplete({ workshop, teams: wizTeams, assets: wizAssets, categories: SEED_CATEGORIES });
   };
@@ -227,6 +229,7 @@ const FirstRunWizard = ({
             <Input
               label={t('workshopName')}
               value={wizWorkshop.name}
+              maxLength={FIELD_LIMITS.workshopName}
               onChange={(e) => setWizWorkshop((p) => ({ ...p, name: e.target.value }))}
               placeholder={t('defaultWorkshop')}
               autoFocus
@@ -279,6 +282,7 @@ const FirstRunWizard = ({
             <Input
               label={t('teamName')}
               value={teamForm.name}
+              maxLength={FIELD_LIMITS.teamName}
               onChange={(e) => setTeamForm((p) => ({ ...p, name: e.target.value }))}
               onKeyDown={(e) => e.key === 'Enter' && addTeam()}
             />
@@ -368,6 +372,7 @@ const FirstRunWizard = ({
                   <div className="flex gap-2">
                     <input
                       value={memberInputs[tm.id] || ''}
+                      maxLength={FIELD_LIMITS.memberName}
                       onChange={(e) => setMemberInputs((p) => ({ ...p, [tm.id]: e.target.value }))}
                       onKeyDown={(e) => e.key === 'Enter' && addMember(tm.id)}
                       placeholder={t('memberName')}
@@ -410,6 +415,7 @@ const FirstRunWizard = ({
             <Input
               label={t('assetName')}
               value={assetForm.name}
+              maxLength={FIELD_LIMITS.assetName}
               onChange={(e) => setAssetForm((p) => ({ ...p, name: e.target.value }))}
               onKeyDown={(e) => e.key === 'Enter' && addAsset()}
             />
@@ -430,6 +436,7 @@ const FirstRunWizard = ({
             <Input
               label={t('locationLabel')}
               placeholder={t('locationPlaceholder')}
+              maxLength={FIELD_LIMITS.location}
               value={assetForm.location}
               onChange={(e) => setAssetForm((p) => ({ ...p, location: e.target.value }))}
             />

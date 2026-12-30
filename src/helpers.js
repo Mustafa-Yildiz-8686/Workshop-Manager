@@ -41,7 +41,22 @@ export const fmtDate = (d, lang = 'en') => {
   });
 };
 
+export const FIELD_LIMITS = {
+  workshopName: 120,
+  categoryName: 120,
+  assetName: 200,
+  location: 120,
+  description: 500,
+  teamName: 120,
+  memberName: 120,
+  notes: 400,
+};
+
 export const LS = {
+  _quotaListener: null,
+  onQuotaError: (fn) => {
+    LS._quotaListener = fn;
+  },
   get: (k, d) => {
     try {
       if (typeof localStorage === 'undefined') return d;
@@ -53,10 +68,12 @@ export const LS = {
   },
   set: (k, v) => {
     try {
-      if (typeof localStorage === 'undefined') return;
+      if (typeof localStorage === 'undefined') return true;
       localStorage.setItem(k, JSON.stringify(v));
-    } catch {
-      // Ignore quota errors gracefully
+      return true;
+    } catch (err) {
+      LS._quotaListener?.(k, err);
+      return false;
     }
   },
   remove: (k) => {
@@ -286,6 +303,31 @@ const toCleanArray = (val) => {
 
 const cleanStr = (val, maxLen = 200) => String(val ?? '').trim().slice(0, maxLen);
 
+// Inspects a JSON backup or multi-room Firebase RTDB export without mutating state
+export const inspectImportRooms = (rawInput) => {
+  const parsed = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid JSON root');
+  }
+  if (parsed.rooms && typeof parsed.rooms === 'object' && !Array.isArray(parsed.rooms)) {
+    const rooms = Object.entries(parsed.rooms)
+      .filter(([, v]) => v && typeof v === 'object')
+      .map(([code, data]) => ({
+        code,
+        assetCount: toCleanArray(data.assets).length,
+        workshopCount: toCleanArray(data.workshops).length,
+        teamCount: toCleanArray(data.teams).length,
+      }))
+      .sort((a, b) => b.assetCount - a.assetCount);
+    if (rooms.length === 0) throw new Error('No rooms in export');
+    return { isMultiRoom: true, rooms };
+  }
+  return {
+    isMultiRoom: false,
+    rooms: [],
+  };
+};
+
 // Parses & sanitizes either an App Backup JSON OR a Firebase RTDB Export JSON (auto-migrating v2 -> v3 locations)
 export const parseAndSanitizeImport = (rawInput, defaultWorkshopName = 'Default Workshop', preferredRoomCode = null) => {
   const parsed = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
@@ -299,15 +341,17 @@ export const parseAndSanitizeImport = (rawInput, defaultWorkshopName = 'Default 
   if (parsed.rooms && typeof parsed.rooms === 'object' && !Array.isArray(parsed.rooms)) {
     const entries = Object.entries(parsed.rooms).filter(([, v]) => v && typeof v === 'object');
     if (entries.length === 0) throw new Error('No rooms in export');
-    let chosen =
-      preferredRoomCode && parsed.rooms[preferredRoomCode]
-        ? [preferredRoomCode, parsed.rooms[preferredRoomCode]]
-        : null;
-    if (!chosen) {
-      chosen = entries.sort((a, b) => toCleanArray(b[1].assets).length - toCleanArray(a[1].assets).length)[0];
+    if (preferredRoomCode) {
+      if (!parsed.rooms[preferredRoomCode]) {
+        throw new Error(`Requested room ${preferredRoomCode} not found in export`);
+      }
+      importedRoomCode = preferredRoomCode;
+      source = parsed.rooms[preferredRoomCode];
+    } else {
+      const chosen = entries.sort((a, b) => toCleanArray(b[1].assets).length - toCleanArray(a[1].assets).length)[0];
+      importedRoomCode = chosen[0];
+      source = chosen[1];
     }
-    importedRoomCode = chosen[0];
-    source = chosen[1];
   }
 
   const hasRecognizedCollection =
@@ -424,19 +468,24 @@ export const parseAndSanitizeImport = (rawInput, defaultWorkshopName = 'Default 
   };
 };
 
-// Role derivation helper from Firebase Auth user email
+// Role derivation helper from Firebase Auth user / email
 export const ROLE_EMAILS = {
   admin: 'admin@workshop.local',
   leader: 'leader@workshop.local',
-  member: 'member@workshop.local',
 };
 
 export const getRoleFromEmail = (email) => {
   const e = String(email || '').toLowerCase().trim();
   if (e === ROLE_EMAILS.admin) return 'admin';
   if (e === ROLE_EMAILS.leader) return 'leader';
-  if (e === ROLE_EMAILS.member) return 'member';
+  if (e === 'member@workshop.local' || e.endsWith('@member.workshop.local')) return 'member';
   return null;
+};
+
+export const getRoleFromUser = (user) => {
+  if (!user) return null;
+  if (user.isAnonymous) return 'member';
+  return getRoleFromEmail(user.email);
 };
 
 export const computeRolePermissions = ({ role, syncEnabled, isOnline, roomSettings }) => {
@@ -456,7 +505,8 @@ export const computeRolePermissions = ({ role, syncEnabled, isOnline, roomSettin
     };
   }
 
-  if (!isOnline) {
+  // While offline OR before Firebase Auth session is established (role === null), block all cloud mutations
+  if (!isOnline || !role) {
     return {
       role: role || 'member',
       canCheckout: false,

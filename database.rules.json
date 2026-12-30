@@ -56,7 +56,7 @@
           }
         },
         "checkouts": {
-          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true) || (auth.token.email === 'member@workshop.local' && root.child('rooms').child($roomCode).child('settings/allowMemberCheckout').val() !== false))",
+          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true) || root.child('rooms').child($roomCode).child('settings/allowMemberCheckout').val() !== false)",
           "$coId": {
             ".validate": "newData.hasChildren(['id', 'assetId', 'assetName', 'teamId', 'memberId', 'quantity', 'checkoutDate', 'dueDate']) && newData.child('quantity').isNumber() && newData.child('quantity').val() >= 1"
           }
@@ -68,9 +68,10 @@
           }
         },
         "logs": {
-          ".write": "auth != null",
+          ".write": "auth != null && auth.token.email === 'admin@workshop.local'",
           "$logId": {
-            ".validate": "newData.hasChildren(['id', 'action', 'role', 'timestamp']) && newData.child('action').isString() && newData.child('action').val().length <= 60"
+            ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (!data.exists() && newData.exists()))",
+            ".validate": "newData.hasChildren(['id', 'action', 'role', 'timestamp']) && newData.child('id').val() === $logId && newData.child('action').isString() && newData.child('action').val().length > 0 && newData.child('action').val().length <= 60 && newData.child('timestamp').isString() && newData.child('timestamp').val().length <= 40 && (!newData.hasChild('target') || (newData.child('target').isString() && newData.child('target').val().length <= 140)) && (!newData.hasChild('detail') || (newData.child('detail').isString() && newData.child('detail').val().length <= 200)) && ((auth.token.email === 'admin@workshop.local' && newData.child('role').val() === 'admin') || (auth.token.email === 'leader@workshop.local' && newData.child('role').val() === 'leader') || (auth.token.email !== 'admin@workshop.local' && auth.token.email !== 'leader@workshop.local' && newData.child('role').val() === 'member'))"
           }
         },
         "$other": {

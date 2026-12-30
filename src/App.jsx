@@ -9,6 +9,7 @@ import {
   DATA_VERSION,
   loadIsolatedLocalState,
   makeDefaultWorkshop,
+  inspectImportRooms,
   parseAndSanitizeImport,
   isCheckoutOverdue,
 } from './helpers';
@@ -68,6 +69,7 @@ const App = () => {
 
   const [quickCheckoutAsset, setQuickCheckoutAsset] = useState(null);
   const [jumpCategoryId, setJumpCategoryId] = useState(null);
+  const [pendingImport, setPendingImport] = useState(null);
 
   const importRef = useRef(null);
   const settingsRef = useRef(null);
@@ -90,8 +92,13 @@ const App = () => {
   const showToast = useCallback((message, type = 'success') => {
     clearTimeout(toastTimerRef.current);
     setToast({ message, type });
-    toastTimerRef.current = setTimeout(() => setToast(null), 3200);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3400);
   }, []);
+
+  useEffect(() => {
+    LS.onQuotaError(() => showToast(t('storageFullError'), 'error'));
+    return () => LS.onQuotaError(null);
+  }, [showToast, t]);
 
   // Isolated Cloud Room Sync & 3-Role Auth Hook
   const {
@@ -105,6 +112,7 @@ const App = () => {
     setRoomCheckouts,
     setRoomTrash,
     logRoomActivity,
+    clearRoomLogs,
     isOnline,
     syncStatus,
     syncEnabled,
@@ -120,6 +128,7 @@ const App = () => {
     updateRoomMemberCheckoutSetting,
   } = useFirebaseSync({
     onRoomMissing: () => showToast(t('roomDeletedRemote'), 'error'),
+    onWriteError: () => showToast(t('syncWriteFailed'), 'error'),
   });
 
   // Route active workspace between isolated `roomState` (when in a room) vs `localState` (when offline/local)
@@ -248,15 +257,35 @@ const App = () => {
 
   const handleRestoreTrashItem = useCallback(
     (trashedItem) => {
-      if (!syncEnabled || !trashedItem) return;
-      const { deletedAt, deletedByRole, ...restored } = trashedItem;
+      if (!syncEnabled || !trashedItem || !permissions.canRestoreTrash) return;
+      const { deletedAt, deletedByRole, ...rawRestored } = trashedItem;
+      const hasValidWs = roomState.workshops.some((w) => w.id === rawRestored.workshopId);
+      const targetWsId = hasValidWs
+        ? rawRestored.workshopId
+        : roomState.activeWorkshopId || roomState.workshops[0]?.id || null;
+      const restored = targetWsId ? { ...rawRestored, workshopId: targetWsId } : rawRestored;
       setRoomAssets((prev) => [...prev.filter((a) => a.id !== restored.id), restored]);
       setRoomTrash((prev) => (prev || []).filter((x) => x.id !== restored.id));
       logRoomActivity('asset_restored', restored.name, restored.location || '');
       showToast(t('assetRestored'));
     },
-    [syncEnabled, setRoomAssets, setRoomTrash, logRoomActivity, showToast, t]
+    [
+      syncEnabled,
+      permissions.canRestoreTrash,
+      roomState.workshops,
+      roomState.activeWorkshopId,
+      setRoomAssets,
+      setRoomTrash,
+      logRoomActivity,
+      showToast,
+      t,
+    ]
   );
+
+  const handleClearLogs = useCallback(async () => {
+    const ok = await clearRoomLogs();
+    if (ok) showToast(t('logsCleared'), 'info');
+  }, [clearRoomLogs, showToast, t]);
 
   const handleQuickCheckout = useCallback((asset) => {
     setQuickCheckoutAsset(asset);
@@ -375,7 +404,7 @@ const App = () => {
     setShowSettings(false);
   };
 
-  // Import JSON into current target (active Room if Admin is in a room, otherwise isolated Local State!)
+  // Step 1 of JSON Import: inspect & stage confirmation (never overwrites silently, and honors active room on multi-room backups)
   const handleImport = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -387,30 +416,23 @@ const App = () => {
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const clean = parseAndSanitizeImport(evt.target.result, t('defaultWorkshop'));
-        if (syncEnabled) {
-          setRoomWorkshops(clean.workshops);
-          setRoomActiveWorkshopId(clean.activeWorkshopId);
-          setRoomCategories(clean.categories);
-          setRoomAssets(clean.assets);
-          setRoomTeams(clean.teams);
-          setRoomCheckouts(clean.checkouts);
-          logRoomActivity('json_imported', clean.importedRoomCode || 'backup', `${clean.assets.length} items`);
-        } else {
-          setLocalWorkshops(clean.workshops);
-          setLocalActiveWorkshopId(clean.activeWorkshopId);
-          setLocalCategories(clean.categories);
-          setLocalAssets(clean.assets);
-          setLocalTeams(clean.teams);
-          setLocalCheckouts(clean.checkouts);
-          setLocalSetupDone(true);
+        const rawText = evt.target.result;
+        const info = inspectImportRooms(rawText);
+        let initialRoom = null;
+        if (info.isMultiRoom) {
+          initialRoom =
+            roomCode && info.rooms.some((r) => r.code === roomCode)
+              ? roomCode
+              : info.rooms[0]?.code || null;
         }
-        if (clean.settings.lang) setLang(clean.settings.lang);
-        if (clean.settings.theme) setTheme(clean.settings.theme);
-        const msg = clean.importedRoomCode
-          ? `${t('importSuccess')} (${clean.importedRoomCode} · ${clean.assets.length})`
-          : `${t('importSuccess')} (${clean.assets.length})`;
-        showToast(msg);
+        const preview = parseAndSanitizeImport(rawText, t('defaultWorkshop'), initialRoom);
+        setPendingImport({
+          rawText,
+          isMultiRoom: info.isMultiRoom,
+          rooms: info.rooms,
+          selectedRoomCode: initialRoom,
+          preview,
+        });
       } catch {
         showToast(t('importError'), 'error');
       }
@@ -419,6 +441,118 @@ const App = () => {
     e.target.value = '';
     setShowSettings(false);
   };
+
+  const handleSelectImportRoom = (nextCode) => {
+    if (!pendingImport) return;
+    try {
+      const preview = parseAndSanitizeImport(pendingImport.rawText, t('defaultWorkshop'), nextCode);
+      setPendingImport({ ...pendingImport, selectedRoomCode: nextCode, preview });
+    } catch {
+      showToast(t('importError'), 'error');
+    }
+  };
+
+  const handleConfirmPendingImport = () => {
+    if (!pendingImport?.preview) return;
+    if (syncEnabled && !permissions.canImport) {
+      showToast(t('leaderRequiredNotice'), 'error');
+      setPendingImport(null);
+      return;
+    }
+    const clean = pendingImport.preview;
+    if (syncEnabled) {
+      setRoomWorkshops(clean.workshops);
+      setRoomActiveWorkshopId(clean.activeWorkshopId);
+      setRoomCategories(clean.categories);
+      setRoomAssets(clean.assets);
+      setRoomTeams(clean.teams);
+      setRoomCheckouts(clean.checkouts);
+      logRoomActivity('json_imported', clean.importedRoomCode || 'backup', `${clean.assets.length} items`);
+    } else {
+      setLocalWorkshops(clean.workshops);
+      setLocalActiveWorkshopId(clean.activeWorkshopId);
+      setLocalCategories(clean.categories);
+      setLocalAssets(clean.assets);
+      setLocalTeams(clean.teams);
+      setLocalCheckouts(clean.checkouts);
+      setLocalSetupDone(true);
+    }
+    if (clean.settings.lang) setLang(clean.settings.lang);
+    if (clean.settings.theme) setTheme(clean.settings.theme);
+    const msg = clean.importedRoomCode
+      ? `${t('importSuccess')} (${clean.importedRoomCode} · ${clean.assets.length})`
+      : `${t('importSuccess')} (${clean.assets.length})`;
+    showToast(msg);
+    setPendingImport(null);
+  };
+
+  const renderImportConfirmModal = () => (
+    <Modal open={!!pendingImport} onClose={() => setPendingImport(null)} title={t('importConfirmTitle')}>
+      {pendingImport && (
+        <div className="space-y-4">
+          <div className="bg-surface-tinted rounded-2xl p-3.5 border space-y-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-muted">{t('importTargetLabel')}</p>
+            <p className="text-sm font-extrabold text-heading">
+              {syncEnabled ? `${t('roomCode')}: ${roomCode}` : t('localModeBadge')}
+            </p>
+          </div>
+
+          {pendingImport.isMultiRoom && pendingImport.rooms.length > 1 && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-muted">
+                {t('importSelectRoomLabel')}
+              </label>
+              <select
+                value={pendingImport.selectedRoomCode || ''}
+                onChange={(e) => handleSelectImportRoom(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-input border text-sm font-bold focus:outline-none focus:ring-2 focus:ring-amber-500"
+              >
+                {pendingImport.rooms.map((r) => (
+                  <option key={r.code} value={r.code}>
+                    {r.code} — {r.assetCount} {t('itemsShown')}, {r.workshopCount} {t('workshops').toLowerCase()}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2 text-center bg-card-alt rounded-2xl p-3 border">
+            <div>
+              <p className="text-lg font-extrabold font-mono-tech text-amber-500">
+                {pendingImport.preview.workshops.length}
+              </p>
+              <p className="text-[11px] text-muted">{t('workshops')}</p>
+            </div>
+            <div>
+              <p className="text-lg font-extrabold font-mono-tech text-emerald-500">
+                {pendingImport.preview.assets.length}
+              </p>
+              <p className="text-[11px] text-muted">{t('assets')}</p>
+            </div>
+            <div>
+              <p className="text-lg font-extrabold font-mono-tech text-sky-400">
+                {pendingImport.preview.teams.length}
+              </p>
+              <p className="text-[11px] text-muted">{t('teams')}</p>
+            </div>
+          </div>
+
+          <p className="text-xs text-amber-500 bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 font-medium">
+            {t('importOverwriteWarn')}
+          </p>
+
+          <div className="flex gap-2.5 pt-1">
+            <Btn variant="secondary" className="flex-1" onClick={() => setPendingImport(null)}>
+              {t('cancel')}
+            </Btn>
+            <Btn className="flex-1" onClick={handleConfirmPendingImport}>
+              {t('importConfirmBtn')}
+            </Btn>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
 
   const handleResetLocal = () => {
     LOCAL_LS_KEYS.forEach((k) => LS.remove(k));
@@ -493,9 +627,10 @@ const App = () => {
           onToggleMemberCheckout={updateRoomMemberCheckoutSetting}
           onRestoreTrashItem={handleRestoreTrashItem}
           onEmptyTrash={() => setRoomTrash([])}
-          onClearLogs={() => {}}
+          onClearLogs={handleClearLogs}
           onTriggerImportJson={() => importRef.current?.click()}
         />
+        {renderImportConfirmModal()}
       </>
     );
   }
@@ -786,6 +921,10 @@ const App = () => {
                 activeWorkshopId={activeWorkshopId}
                 canWrite={permissions.canEditInventory}
                 canCheckout={permissions.canCheckout}
+                trash={syncEnabled ? roomState.trash : []}
+                canRestoreTrash={permissions.canRestoreTrash}
+                onRestoreTrashItem={handleRestoreTrashItem}
+                onEmptyTrash={role === 'admin' ? () => setRoomTrash([]) : null}
               />
             )}
             {tab === 'checkout' && (
@@ -1044,9 +1183,10 @@ const App = () => {
         onToggleMemberCheckout={updateRoomMemberCheckoutSetting}
         onRestoreTrashItem={handleRestoreTrashItem}
         onEmptyTrash={() => setRoomTrash([])}
-        onClearLogs={() => logRoomActivity('logs_cleared')}
+        onClearLogs={handleClearLogs}
         onTriggerImportJson={() => importRef.current?.click()}
       />
+      {renderImportConfirmModal()}
     </div>
   );
 };

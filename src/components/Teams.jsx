@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, Plus, Edit2, Trash2, Check, X } from 'lucide-react';
 import { Modal, ConfirmDialog, Btn, Input, EmptyState } from './UI';
 import { NavIllustration } from './Illustrations';
-import { genId, today, daysDiff, TEAM_COLORS } from '../helpers';
+import { genId, today, daysDiff, TEAM_COLORS, FIELD_LIMITS } from '../helpers';
 
 const initialsOf = (name) =>
   String(name || '')
@@ -37,7 +37,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
 
   const renameTm = (tm) => {
     if (!editName.trim()) return;
-    const newName = editName.trim();
+    const newName = editName.trim().slice(0, FIELD_LIMITS.teamName);
     setTeams((p) => p.map((t2) => (t2.id === tm.id ? { ...t2, name: newName } : t2)));
     setCheckouts((p) => p.map((c) => (c.teamId === tm.id ? { ...c, teamName: newName } : c)));
     showToast(t('teamRenamed'));
@@ -46,9 +46,10 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
 
   const addMbr = (tm) => {
     if (!newMember.trim()) return;
+    const cleanMember = newMember.trim().slice(0, FIELD_LIMITS.memberName);
     setTeams((p) =>
       p.map((t2) =>
-        t2.id === tm.id ? { ...t2, members: [...(t2.members || []), { id: genId(), name: newMember.trim() }] } : t2
+        t2.id === tm.id ? { ...t2, members: [...(t2.members || []), { id: genId(), name: cleanMember }] } : t2
       )
     );
     showToast(t('memberAdded'));
@@ -56,7 +57,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
   };
 
   const saveMemberRename = (tm, mid) => {
-    const trimmed = editingMemberName.trim();
+    const trimmed = editingMemberName.trim().slice(0, FIELD_LIMITS.memberName);
     if (!trimmed) return;
     setTeams((p) =>
       p.map((t2) =>
@@ -93,8 +94,9 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
 
   const addTeam = () => {
     if (!newTeamForm.name.trim()) return;
-    setTeams((p) => [...p, { id: genId(), name: newTeamForm.name.trim(), color: newTeamForm.color, members: [] }]);
-    onLogActivity?.('team_added', newTeamForm.name.trim());
+    const cleanName = newTeamForm.name.trim().slice(0, FIELD_LIMITS.teamName);
+    setTeams((p) => [...p, { id: genId(), name: cleanName, color: newTeamForm.color, members: [] }]);
+    onLogActivity?.('team_added', cleanName);
     showToast(t('teamAdded'));
     setShowAddTeam(false);
     setNewTeamForm({ name: '', color: '#3b82f6' });
@@ -138,6 +140,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
             <div className="flex gap-2">
               <input
                 value={editName}
+                maxLength={FIELD_LIMITS.teamName}
                 onChange={(e) => setEditName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && renameTm(tm)}
                 autoFocus
@@ -212,6 +215,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
                       <>
                         <input
                           value={editingMemberName}
+                          maxLength={FIELD_LIMITS.memberName}
                           onChange={(e) => setEditingMemberName(e.target.value)}
                           onKeyDown={(e) => e.key === 'Enter' && saveMemberRename(tm, m.id)}
                           autoFocus
@@ -268,6 +272,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
             <div className="flex gap-2 pt-1">
               <input
                 value={newMember}
+                maxLength={FIELD_LIMITS.memberName}
                 onChange={(e) => setNewMember(e.target.value)}
                 placeholder={t('memberName')}
                 onKeyDown={(e) => e.key === 'Enter' && addMbr(tm)}
@@ -409,6 +414,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
           <Input
             label={t('teamName')}
             value={newTeamForm.name}
+            maxLength={FIELD_LIMITS.teamName}
             onChange={(e) => setNewTeamForm((p) => ({ ...p, name: e.target.value }))}
             onKeyDown={(e) => e.key === 'Enter' && addTeam()}
             autoFocus
