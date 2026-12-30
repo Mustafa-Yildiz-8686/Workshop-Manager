@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo, useEffect, useId } from 'react';
+import React, { useState, useRef, useMemo, useEffect, useId, useCallback } from 'react';
 import {
   Search, ChevronLeft, ChevronRight, Plus, Edit2, Trash2,
   Camera, X as XIcon, MapPin, ClipboardList, SlidersHorizontal, Tag
@@ -19,6 +19,86 @@ import {
 } from '../helpers';
 
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+const PAGE_SIZE = 32;
+
+const AssetListCard = React.memo(function AssetListCard({
+  asset,
+  cat,
+  avail,
+  availableLabel,
+  checkedOutLabel,
+  onSelect,
+  deferred,
+}) {
+  const catColor = cat?.color || '#64748b';
+  const outCount = asset.totalQuantity - avail;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(asset)}
+      className={`relative overflow-hidden w-full text-left bg-card-list rounded-2xl p-3.5 pl-4 border card-interactive flex items-center gap-3.5 group ${
+        deferred ? 'asset-card-deferred' : ''
+      }`}
+    >
+      <span className="absolute left-0 top-0 bottom-0 w-1" style={{ backgroundColor: catColor }} />
+
+      {asset.photo ? (
+        <img
+          src={asset.photo}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className="w-12 h-12 rounded-2xl object-cover shrink-0 border border-themed"
+        />
+      ) : (
+        <div
+          className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border transition-transform group-hover:scale-105"
+          style={{ backgroundColor: catColor + '16', borderColor: catColor + '35' }}
+        >
+          <CategoryIllustration category={cat} size={40} />
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-extrabold text-heading truncate group-hover:text-amber-500 transition-colors">
+          {asset.name}
+        </p>
+
+        {(asset.location || asset.description) && (
+          <p className="text-xs text-muted truncate mt-0.5 flex items-center gap-1">
+            {asset.location && (
+              <>
+                <MapPin size={11} className="text-teal-500 shrink-0" />
+                <span className="font-semibold text-body truncate">{asset.location}</span>
+              </>
+            )}
+            {asset.location && asset.description && <span className="text-faint shrink-0">·</span>}
+            {asset.description && <span className="truncate">{asset.description}</span>}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 mt-1.5">
+          {cat && <Badge color={cat.color}>{cat.name}</Badge>}
+          <span
+            className={`text-xs font-bold font-mono-tech ${
+              avail > 0 ? 'text-emerald-500' : 'text-rose-500'
+            }`}
+          >
+            {avail}/{asset.totalQuantity} {availableLabel}
+          </span>
+          {outCount > 0 && (
+            <span className="text-xs font-bold font-mono-tech text-amber-500">
+              · {outCount} {checkedOutLabel}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <ChevronRight size={17} className="text-faint group-hover:text-amber-500 transition-colors shrink-0" />
+    </button>
+  );
+});
 
 const resizeImage = (file, maxSize = 360) =>
   new Promise((resolve, reject) => {
@@ -88,11 +168,49 @@ const AssetsScreen = ({
   const [confirmDelCat, setConfirmDelCat] = useState(null);
   const [form, setForm] = useState({ name: '', category: '', location: '', description: '', totalQuantity: 1, photo: null });
   const [errors, setErrors] = useState({});
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const fileRef = useRef(null);
+  const loadMoreRef = useRef(null);
+  const prevWorkshopRef = useRef(activeWorkshopId);
   const locDatalistId = useId();
 
   // Normalize all assets to v3 ({ location, description }) on read
   const normalizedAssets = useMemo(() => assets.map(migrateAssetToV3), [assets]);
+
+  // O(1) lookup maps for categories and checked-out quantities to avoid O(N*M) per-card loops during scroll
+  const categoryById = useMemo(() => {
+    const map = new Map();
+    for (const c of categories) map.set(c.id, c);
+    return map;
+  }, [categories]);
+
+  const checkedOutByAssetId = useMemo(() => {
+    const map = new Map();
+    for (const c of checkouts) {
+      if (!c.returnedDate) {
+        map.set(c.assetId, (map.get(c.assetId) || 0) + (Number(c.quantity) || 0));
+      }
+    }
+    return map;
+  }, [checkouts]);
+
+  // Reset detail view & filters when switching workshops
+  useEffect(() => {
+    if (prevWorkshopRef.current !== activeWorkshopId) {
+      prevWorkshopRef.current = activeWorkshopId;
+      setSelectedAsset(null);
+      setSelectedCat('all');
+      setSelectedLoc('all');
+      setVisibleCount(PAGE_SIZE);
+    }
+  }, [activeWorkshopId]);
+
+  // Exit detail view gracefully if the open asset is deleted remotely on another device
+  useEffect(() => {
+    if (selectedAsset && !normalizedAssets.some((x) => x.id === selectedAsset.id)) {
+      setSelectedAsset(null);
+    }
+  }, [selectedAsset, normalizedAssets]);
 
   useEffect(() => {
     if (initialCategory) {
@@ -132,7 +250,10 @@ const AssetsScreen = ({
       if (selectedCat !== 'all' && a.category !== selectedCat) return false;
       if (selectedLoc === '__none__' && a.location) return false;
       if (selectedLoc !== 'all' && selectedLoc !== '__none__' && a.location !== selectedLoc) return false;
-      if (sortBy === 'avail' && getAvailableQty(a, checkouts) <= 0) return false;
+      if (sortBy === 'avail') {
+        const out = checkedOutByAssetId.get(a.id) || 0;
+        if (Math.max(0, (a.totalQuantity || 0) - out) <= 0) return false;
+      }
       return matchesAssetSearch(a, search, categories);
     });
 
@@ -140,7 +261,36 @@ const AssetsScreen = ({
       if (sortBy === 'qty') return (b.totalQuantity || 0) - (a.totalQuantity || 0);
       return String(a.name || '').localeCompare(String(b.name || ''), lang === 'tr' ? 'tr' : 'en', { sensitivity: 'base' });
     });
-  }, [normalizedAssets, categories, checkouts, search, selectedCat, selectedLoc, sortBy, lang]);
+  }, [normalizedAssets, categories, checkedOutByAssetId, search, selectedCat, selectedLoc, sortBy, lang]);
+
+  // Reset progressive render window when filter/search criteria change
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [search, selectedCat, selectedLoc, sortBy]);
+
+  // Progressive infinite window observer so mobile only mounts 32 cards initially and streams seamlessly on scroll
+  useEffect(() => {
+    if (selectedAsset || visibleCount >= filtered.length) return;
+    const node = loadMoreRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setVisibleCount(filtered.length);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filtered.length));
+        }
+      },
+      { rootMargin: '520px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [selectedAsset, visibleCount, filtered.length]);
+
+  const handleSelectAsset = useCallback((asset) => {
+    setSelectedAsset(asset);
+  }, []);
 
   const openAdd = () => {
     setForm({
@@ -173,13 +323,14 @@ const AssetsScreen = ({
 
   const validate = () => {
     const e = {};
+    const parsedQty = parseInt(form.totalQuantity, 10);
     if (!form.name.trim()) e.name = t('required');
     if (!form.category) e.category = t('required');
-    if (!form.totalQuantity || form.totalQuantity < 1) {
+    if (!parsedQty || parsedQty < 1) {
       e.totalQuantity = t('required');
     } else if (editAsset) {
       const outNow = getCheckedOutQty(editAsset.id, checkouts);
-      if (form.totalQuantity < outNow) {
+      if (parsedQty < outNow) {
         e.totalQuantity = `${t('qtyBelowCheckedOut')} (${outNow})`;
       }
     }
@@ -338,9 +489,22 @@ const AssetsScreen = ({
         <Input
           label={t('quantity')}
           type="number"
+          inputMode="numeric"
           min="1"
           value={form.totalQuantity}
-          onChange={(e) => setForm((p) => ({ ...p, totalQuantity: parseInt(e.target.value, 10) || 1 }))}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setForm((p) => ({
+              ...p,
+              totalQuantity: raw === '' ? '' : Math.max(0, parseInt(raw, 10) || 0),
+            }));
+          }}
+          onBlur={() =>
+            setForm((p) => ({
+              ...p,
+              totalQuantity: Math.max(1, parseInt(p.totalQuantity, 10) || 1),
+            }))
+          }
           error={errors.totalQuantity}
         />
 
@@ -384,9 +548,10 @@ const AssetsScreen = ({
   );
 
   // Detail View
-  if (selectedAsset) {
-    const a = normalizedAssets.find((x) => x.id === selectedAsset.id) || migrateAssetToV3(selectedAsset);
-    const cat = categories.find((c) => c.id === a.category);
+  const liveSelectedAsset = selectedAsset ? normalizedAssets.find((x) => x.id === selectedAsset.id) : null;
+  if (liveSelectedAsset) {
+    const a = liveSelectedAsset;
+    const cat = categoryById.get(a.category);
     const catColor = cat?.color || '#f59e0b';
     const assetCheckouts = checkouts.filter((c) => c.assetId === a.id);
     const assetActive = assetCheckouts.filter((c) => !c.returnedDate);
@@ -722,77 +887,39 @@ const AssetsScreen = ({
           }
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {filtered.map((a) => {
-            const cat = categories.find((c) => c.id === a.category);
-            const catColor = cat?.color || '#64748b';
-            const avail = getAvailableQty(a, checkouts);
-            const outCount = a.totalQuantity - avail;
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {filtered.slice(0, visibleCount).map((a, idx) => {
+              const cat = categoryById.get(a.category);
+              const out = checkedOutByAssetId.get(a.id) || 0;
+              const avail = Math.max(0, (a.totalQuantity || 0) - out);
 
-            return (
+              return (
+                <AssetListCard
+                  key={a.id}
+                  asset={a}
+                  cat={cat}
+                  avail={avail}
+                  availableLabel={t('availableQty')}
+                  checkedOutLabel={t('checkedOutQty')}
+                  onSelect={handleSelectAsset}
+                  deferred={idx >= 10}
+                />
+              );
+            })}
+          </div>
+          {visibleCount < filtered.length && (
+            <div ref={loadMoreRef} className="py-3 flex justify-center">
               <button
-                key={a.id}
                 type="button"
-                onClick={() => setSelectedAsset(a)}
-                className="relative overflow-hidden w-full text-left bg-card-alt rounded-2xl p-3.5 pl-4 border card-interactive flex items-center gap-3.5 group"
+                onClick={() => setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filtered.length))}
+                className="px-4 py-2 rounded-xl bg-card border text-xs font-bold text-muted hover:text-heading transition-colors"
               >
-                <span className="absolute left-0 top-0 bottom-0 w-1" style={{ backgroundColor: catColor }} />
-
-                {a.photo ? (
-                  <img
-                    src={a.photo}
-                    alt=""
-                    className="w-12 h-12 rounded-2xl object-cover shrink-0 border border-themed"
-                  />
-                ) : (
-                  <div
-                    className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border transition-transform group-hover:scale-105"
-                    style={{ backgroundColor: catColor + '16', borderColor: catColor + '35' }}
-                  >
-                    <CategoryIllustration category={cat} size={40} />
-                  </div>
-                )}
-
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-extrabold text-heading truncate group-hover:text-amber-500 transition-colors">
-                    {a.name}
-                  </p>
-
-                  {(a.location || a.description) && (
-                    <p className="text-xs text-muted truncate mt-0.5 flex items-center gap-1">
-                      {a.location && (
-                        <>
-                          <MapPin size={11} className="text-teal-500 shrink-0" />
-                          <span className="font-semibold text-body">{a.location}</span>
-                        </>
-                      )}
-                      {a.location && a.description && <span className="text-faint">·</span>}
-                      {a.description && <span className="truncate">{a.description}</span>}
-                    </p>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                    {cat && <Badge color={cat.color}>{cat.name}</Badge>}
-                    <span
-                      className={`text-xs font-bold font-mono-tech ${
-                        avail > 0 ? 'text-emerald-500' : 'text-rose-500'
-                      }`}
-                    >
-                      {avail}/{a.totalQuantity} {t('availableQty')}
-                    </span>
-                    {outCount > 0 && (
-                      <span className="text-xs font-bold font-mono-tech text-amber-500">
-                        · {outCount} {t('checkedOutQty')}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <ChevronRight size={17} className="text-faint group-hover:text-amber-500 transition-colors shrink-0" />
+                {visibleCount} / {filtered.length} {t('itemsShown')}
               </button>
-            );
-          })}
-        </div>
+            </div>
+          )}
+        </>
       )}
 
       {canWrite && (

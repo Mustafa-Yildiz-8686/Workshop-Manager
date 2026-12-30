@@ -66,13 +66,13 @@ const HistoryScreen = ({ checkouts, teams, t, lang, workshopName }) => {
         <EmptyState icon={Clock} message={t('noHistory')} />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          {filtered.map((c) => {
+          {filtered.map((c, idx) => {
             const team = teams.find((tm) => tm.id === c.teamId);
             const dur = Math.max(0, daysDiff(c.returnedDate || now, c.checkoutDate));
             return (
               <div
                 key={c.id}
-                className={`bg-card-alt rounded-2xl p-4 border ${
+                className={`bg-card-list rounded-2xl p-4 border ${idx >= 10 ? 'asset-card-deferred ' : ''}${
                   c.computedStatus === 'overdue' ? 'border-red-500/40 !bg-red-950/15' : ''
                 }`}
               >

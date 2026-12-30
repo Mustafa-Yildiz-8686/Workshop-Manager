@@ -20,6 +20,15 @@
   box-sizing: border-box;
 }
 
+/* Prevent iOS Safari unwanted viewport auto-zoom when tapping inputs on phones */
+@media (max-width: 639px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 /* ── Dark Studio Theme: Deep Blueprint Navy + Warm Amber & Teal Accents ── */
 :root,
 [data-theme="dark"] {
@@ -28,19 +37,19 @@
   --bg-app-from: #090e1a;
   --bg-app-via: #0f172a;
   --bg-app-to: #0b1220;
-  --bg-grid: rgba(148, 163, 184, 0.045);
-  --bg-glow-warm: rgba(245, 158, 11, 0.12);
-  --bg-glow-cool: rgba(20, 184, 166, 0.11);
-  --bg-glow-indigo: rgba(99, 102, 241, 0.09);
+  --bg-grid: rgba(148, 163, 184, 0.042);
+  --bg-glow-warm: rgba(245, 158, 11, 0.11);
+  --bg-glow-cool: rgba(20, 184, 166, 0.1);
 
-  --bg-card: rgba(19, 28, 46, 0.88);
-  --bg-card-alt: rgba(24, 35, 56, 0.78);
+  --bg-card: rgba(19, 28, 46, 0.92);
+  --bg-card-alt: rgba(22, 33, 53, 0.88);
+  --bg-card-list: #152034;
   --bg-card-solid: #131c2e;
-  --bg-surface-tinted: rgba(30, 42, 66, 0.55);
-  --bg-input: rgba(15, 23, 39, 0.82);
+  --bg-surface-tinted: rgba(30, 42, 66, 0.58);
+  --bg-input: #0f1727;
   --bg-btn-secondary: #1e2b42;
   --bg-btn-secondary-hover: #2a3b59;
-  --bg-nav: rgba(11, 17, 30, 0.88);
+  --bg-nav: rgba(11, 17, 30, 0.92);
   --bg-hover: rgba(51, 65, 85, 0.45);
   --bg-overlay: rgba(3, 7, 18, 0.72);
 
@@ -62,7 +71,7 @@
 
   --scrollbar-thumb: #334155;
   --scrollbar-track: transparent;
-  --shadow-card: 0 8px 28px -6px rgba(0, 0, 0, 0.42), inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+  --shadow-card: 0 6px 22px -6px rgba(0, 0, 0, 0.38);
 }
 
 /* ── Off-White / Warm Stone-Cream Theme: Zero Harsh White Glare ── */
@@ -72,19 +81,19 @@
   --bg-app-from: #e7e1d5;
   --bg-app-via: #efeae0;
   --bg-app-to: #e4ded1;
-  --bg-grid: rgba(87, 83, 78, 0.055);
-  --bg-glow-warm: rgba(217, 119, 6, 0.1);
-  --bg-glow-cool: rgba(13, 148, 136, 0.08);
-  --bg-glow-indigo: rgba(79, 70, 229, 0.07);
+  --bg-grid: rgba(87, 83, 78, 0.05);
+  --bg-glow-warm: rgba(217, 119, 6, 0.09);
+  --bg-glow-cool: rgba(13, 148, 136, 0.07);
 
-  --bg-card: rgba(248, 245, 238, 0.94);
-  --bg-card-alt: rgba(244, 240, 231, 0.92);
+  --bg-card: rgba(248, 245, 238, 0.96);
+  --bg-card-alt: rgba(244, 240, 231, 0.95);
+  --bg-card-list: #f5f1e7;
   --bg-card-solid: #f7f3ea;
-  --bg-surface-tinted: rgba(234, 228, 216, 0.72);
+  --bg-surface-tinted: rgba(234, 228, 216, 0.75);
   --bg-input: #efeae0;
   --bg-btn-secondary: #e2dccf;
   --bg-btn-secondary-hover: #d5cebf;
-  --bg-nav: rgba(243, 239, 229, 0.9);
+  --bg-nav: rgba(243, 239, 229, 0.93);
   --bg-hover: rgba(214, 207, 194, 0.55);
   --bg-overlay: rgba(28, 25, 23, 0.42);
 
@@ -106,7 +115,7 @@
 
   --scrollbar-thumb: #b8b0a2;
   --scrollbar-track: transparent;
-  --shadow-card: 0 6px 20px -4px rgba(68, 58, 44, 0.09), inset 0 1px 0 0 rgba(255, 255, 255, 0.55);
+  --shadow-card: 0 5px 16px -4px rgba(68, 58, 44, 0.08);
 }
 
 html {
@@ -128,19 +137,24 @@ html {
   }
 }
 
-/* Blueprint dot-grid + dual warm/cool ambient studio lighting */
+/* GPU-friendly scrolling background (no `background-attachment: fixed` mobile repaint bottleneck) */
 body {
   background-color: var(--bg-base);
   background-image:
     radial-gradient(circle at 1px 1px, var(--bg-grid) 1px, transparent 0),
-    radial-gradient(ellipse 65% 380px at 12% -60px, var(--bg-glow-warm), transparent),
-    radial-gradient(ellipse 60% 380px at 88% -40px, var(--bg-glow-cool), transparent),
-    radial-gradient(ellipse 70% 420px at 50% 105%, var(--bg-glow-indigo), transparent),
-    linear-gradient(160deg, var(--bg-app-from), var(--bg-app-via), var(--bg-app-to));
-  background-size: 22px 22px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
-  background-attachment: fixed;
+    radial-gradient(ellipse 70% 340px at 15% 0px, var(--bg-glow-warm), transparent),
+    radial-gradient(ellipse 65% 340px at 85% 0px, var(--bg-glow-cool), transparent),
+    linear-gradient(180deg, var(--bg-app-from), var(--bg-app-via) 45%, var(--bg-app-to));
+  background-size: 24px 24px, 100% 600px, 100% 600px, 100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
   color: var(--text-secondary);
   min-height: 100vh;
+}
+
+/* Defer off-screen rendering for below-the-fold cards in long lists */
+.asset-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 92px;
 }
 
 /* ── Native <dialog> modal styling & scroll containment ── */
@@ -160,8 +174,8 @@ dialog.app-dialog:modal {
 
 dialog.app-dialog::backdrop {
   background: var(--bg-overlay);
-  backdrop-filter: blur(7px);
-  -webkit-backdrop-filter: blur(7px);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -186,18 +200,24 @@ dialog.app-dialog::backdrop {
 .bg-card-alt {
   background: var(--bg-card-alt);
   border-color: var(--border-card);
-  box-shadow: var(--shadow-card);
+}
+/* Opaque, fast-compositing surface for dense scrollable item lists */
+.bg-card-list {
+  background: var(--bg-card-list);
+  border-color: var(--border-card);
 }
 .bg-surface-tinted {
   background: var(--bg-surface-tinted);
   border-color: var(--border-card);
 }
-.card-interactive {
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
-}
-.card-interactive:hover {
-  border-color: var(--border-card-hover);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .card-interactive {
+    transition: transform 0.15s ease, border-color 0.15s ease;
+  }
+  .card-interactive:hover {
+    border-color: var(--border-card-hover);
+    transform: translateY(-1px);
+  }
 }
 .bg-card-solid {
   background: var(--bg-card-solid);

@@ -59,6 +59,10 @@ const App = () => {
 
   const [joinCode, setJoinCode] = useState('');
   const [syncLoading, setSyncLoading] = useState(false);
+  const [pendingUrlRoom, setPendingUrlRoom] = useState(() => {
+    const r = new URLSearchParams(window.location.search).get('room')?.toUpperCase().trim();
+    return r && /^[A-Z0-9]{4,8}$/.test(r) ? r : null;
+  });
   const [selectedLoginRole, setSelectedLoginRole] = useState('leader'); // 'leader' | 'admin'
   const [rolePasswordInput, setRolePasswordInput] = useState('');
 
@@ -175,18 +179,27 @@ const App = () => {
   );
 
   useEffect(() => {
+    if (!pendingUrlRoom) return;
     const params = new URLSearchParams(window.location.search);
-    const urlRoom = params.get('room')?.toUpperCase().trim();
-    if (urlRoom && /^[A-Z0-9]{4,8}$/.test(urlRoom)) {
+    if (params.has('room')) {
       params.delete('room');
       const cleanQuery = params.toString();
       const cleanUrl = window.location.pathname + (cleanQuery ? `?${cleanQuery}` : '');
       window.history.replaceState({}, '', cleanUrl);
-      if (roomCode !== urlRoom) {
-        handleJoinRoomByCode(urlRoom);
-      }
     }
-  }, [roomCode, handleJoinRoomByCode]);
+    if (roomCode === pendingUrlRoom) {
+      setPendingUrlRoom(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      await handleJoinRoomByCode(pendingUrlRoom);
+      if (!cancelled) setPendingUrlRoom(null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingUrlRoom, roomCode, handleJoinRoomByCode]);
 
   useEffect(() => {
     if (!showSettings) return;
@@ -427,6 +440,20 @@ const App = () => {
     return { label: t('roleMember'), color: '#14b8a6', pillClass: 'bg-teal-500/15 border-teal-500/30 text-teal-500' };
   }, [role, t]);
 
+  // When opened via a direct ?room=CODE invite link, connect immediately without flashing FirstRunWizard
+  if (pendingUrlRoom && !syncEnabled) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <Toast toast={toast} onClose={() => setToast(null)} />
+        <div className="bg-card rounded-3xl border p-10 text-center space-y-3 max-w-sm w-full shadow-xl">
+          <RefreshCw size={28} className="text-amber-500 animate-spin mx-auto" />
+          <p className="text-sm font-bold text-heading">{t('loadingRoomData')}</p>
+          <p className="text-xs font-mono-tech text-teal-500 tracking-widest">{pendingUrlRoom}</p>
+        </div>
+      </div>
+    );
+  }
+
   // Show FirstRunWizard ONLY when not connected to any room AND local setup hasn't been created
   if (!syncEnabled && !localSetupDone) {
     return (
@@ -491,13 +518,13 @@ const App = () => {
 
       {/* Sticky Top Header */}
       <header className="sticky top-0 z-30 bg-nav backdrop-blur-xl border-b">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Illustrated Crest & Workshop Switcher */}
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex-1 lg:flex-initial min-w-0 flex items-center gap-2 overflow-hidden">
             <button
               type="button"
               onClick={() => setTab('dashboard')}
-              className="w-10 h-10 rounded-xl overflow-hidden border border-amber-500/35 shadow-md shrink-0 hover:scale-105 transition-transform bg-[#0d1526]"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl overflow-hidden border border-amber-500/35 shadow-md shrink-0 hover:scale-105 transition-transform bg-[#0d1526]"
               title="Workshop Manager"
             >
               <img src={BRAND_CREST} alt="Workshop" className="w-full h-full object-cover" />
@@ -546,12 +573,12 @@ const App = () => {
           </nav>
 
           {/* Right: Room & Role Pill + Theme / Lang / Settings */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {syncEnabled && !isOnline && (
               <button
                 type="button"
                 onClick={() => setShowSyncModal(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-500 text-xs font-bold"
+                className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-500 text-xs font-bold"
               >
                 <WifiOff size={13} />
                 <span className="hidden sm:inline">{t('offline')}</span>
@@ -562,7 +589,7 @@ const App = () => {
               <button
                 type="button"
                 onClick={() => setShowSyncModal(true)}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all hover:brightness-110 ${roleInfo.pillClass}`}
+                className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all hover:brightness-110 ${roleInfo.pillClass}`}
               >
                 {role === 'admin' ? <Shield size={13} /> : role === 'leader' ? <KeyRound size={13} /> : <Cloud size={13} />}
                 <span className="hidden sm:inline">{roleInfo.label} ·</span>
@@ -574,7 +601,7 @@ const App = () => {
               <button
                 type="button"
                 onClick={() => setShowSyncModal(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-card border text-xs font-bold text-muted hover:text-heading transition-colors"
+                className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl bg-card border text-xs font-bold text-muted hover:text-heading transition-colors"
               >
                 <CloudOff size={13} className="text-teal-500" />
                 <span className="hidden sm:inline">{t('localModeBadge')}</span>
@@ -584,7 +611,7 @@ const App = () => {
             <button
               type="button"
               onClick={toggleLang}
-              className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-card border text-xs font-bold text-muted hover:text-heading transition-colors"
+              className="hidden sm:flex items-center gap-1 px-2.5 py-2 rounded-xl bg-card border text-xs font-bold text-muted hover:text-heading transition-colors"
               title={t('language')}
             >
               <Globe size={14} className="text-teal-500" />
@@ -638,6 +665,18 @@ const App = () => {
                   >
                     <Database size={16} />
                     <span className="flex-1 text-left">{t('admin')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => { toggleLang(); setShowSettings(false); }}
+                    className="sm:hidden w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-heading hover:bg-hover transition-colors"
+                  >
+                    <Globe size={16} className="text-teal-500" />
+                    <span className="flex-1 text-left">{t('language')}</span>
+                    <span className="text-[11px] font-mono-tech font-bold text-teal-500">
+                      {lang === 'en' ? 'TR' : 'EN'}
+                    </span>
                   </button>
 
                   {(permissions.canExport || permissions.canImport) && <hr className="border-themed !my-1.5" />}

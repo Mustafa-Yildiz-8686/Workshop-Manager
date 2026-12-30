@@ -4,8 +4,17 @@ import { Modal, ConfirmDialog, Btn, Input } from './UI';
 import { genId, WORKSHOP_COLORS } from '../helpers';
 
 const WorkshopSwitcher = ({
-  workshops, activeWorkshopId, setActiveWorkshopId, setWorkshops,
-  checkouts, setAssets, setCategories, setCheckouts, showToast, t, canWrite
+  workshops,
+  activeWorkshopId,
+  setActiveWorkshopId,
+  setWorkshops,
+  checkouts,
+  setAssets,
+  setCategories,
+  setCheckouts,
+  showToast,
+  t,
+  canWrite,
 }) => {
   const [open, setOpen] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
@@ -80,23 +89,25 @@ const WorkshopSwitcher = ({
   };
 
   return (
-    <div className="relative min-w-0" ref={dropRef}>
+    <div className="relative min-w-0 flex-1 max-w-[210px] sm:max-w-[240px]" ref={dropRef}>
       <button
         type="button"
         onClick={() => setOpen((p) => !p)}
-        className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-card border text-xs sm:text-sm font-bold text-heading hover:border-amber-500/45 transition-colors max-w-[155px] sm:max-w-[180px] xl:max-w-[230px] overflow-hidden"
+        className="w-full max-w-full min-w-0 flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-card border text-xs sm:text-sm font-bold text-heading hover:border-amber-500/45 transition-colors overflow-hidden"
       >
         <div
           className="w-2.5 h-2.5 rounded-full shrink-0"
           style={{ backgroundColor: activeWorkshop?.color || '#3b82f6' }}
         />
-        <span className="truncate">{activeWorkshop?.name || t('workshop')}</span>
+        <span className="truncate min-w-0 flex-1 text-left">
+          {activeWorkshop?.name || t('workshop')}
+        </span>
         <ChevronDown size={14} className={`text-muted shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 
       {open && (
         <div
-          className="absolute left-0 mt-2 w-64 bg-card-solid rounded-2xl border shadow-2xl p-2 space-y-1 z-50"
+          className="absolute left-0 top-full mt-2 w-60 max-w-[calc(100vw-2rem)] bg-card-solid rounded-2xl border shadow-2xl p-2 space-y-1 z-50"
           style={{ animation: 'fadeIn 0.15s ease' }}
         >
           {workshops.map((ws) => (
@@ -105,7 +116,7 @@ const WorkshopSwitcher = ({
                 type="button"
                 onClick={() => switchTo(ws.id)}
                 className={`flex-1 flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors min-w-0 ${
-                  ws.id === activeWorkshopId ? 'bg-blue-600/15 text-blue-400' : 'text-body hover:bg-card-alt'
+                  ws.id === activeWorkshopId ? 'bg-amber-500/15 text-amber-500' : 'text-body hover:bg-card-alt'
                 }`}
               >
                 <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: ws.color }} />
@@ -159,7 +170,7 @@ const WorkshopSwitcher = ({
                   type="button"
                   onClick={() => setForm((p) => ({ ...p, color: clr }))}
                   className={`w-8 h-8 rounded-full border-2 transition-transform ${
-                    form.color === clr ? 'border-white scale-110' : 'border-transparent'
+                    form.color === clr ? 'border-amber-400 scale-110' : 'border-transparent'
                   }`}
                   style={{ backgroundColor: clr }}
                 />
@@ -173,7 +184,7 @@ const WorkshopSwitcher = ({
                 setShowAdd(false);
                 setConfirmDel(editWs.id);
               }}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium text-red-400 hover:bg-red-500/10 transition-colors"
+              className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium text-rose-500 hover:bg-rose-500/10 transition-colors"
             >
               <Trash2 size={14} />
               {t('deleteWorkshop')}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Search, ChevronLeft, RotateCcw, MapPin, ArrowRight } from 'lucide-react';
 import { Badge, Btn, Input, EmptyState, ConfirmDialog } from './UI';
 import { CategoryIllustration } from './Illustrations';
@@ -28,6 +28,35 @@ const CheckoutScreen = ({
   const [notes, setNotes] = useState('');
   const [assetSearch, setAssetSearch] = useState('');
   const [confirmReturn, setConfirmReturn] = useState(null);
+  const prevWorkshopRef = useRef(activeWorkshopId);
+
+  const categoryById = useMemo(() => {
+    const map = new Map();
+    for (const c of categories) map.set(c.id, c);
+    return map;
+  }, [categories]);
+
+  const checkedOutByAssetId = useMemo(() => {
+    const map = new Map();
+    for (const c of checkouts) {
+      if (!c.returnedDate) {
+        map.set(c.assetId, (map.get(c.assetId) || 0) + (Number(c.quantity) || 0));
+      }
+    }
+    return map;
+  }, [checkouts]);
+
+  useEffect(() => {
+    if (prevWorkshopRef.current !== activeWorkshopId) {
+      prevWorkshopRef.current = activeWorkshopId;
+      setStep(1);
+      setSelectedAsset(null);
+      setSelectedTeam(null);
+      setSelectedMember(null);
+      setQty(1);
+      setMode('menu');
+    }
+  }, [activeWorkshopId]);
 
   useEffect(() => {
     if (initialAsset && canWrite && getAvailableQty(initialAsset, checkouts) > 0) {
@@ -40,8 +69,13 @@ const CheckoutScreen = ({
   }, [initialAsset, canWrite, checkouts, onClearInitialAsset]);
 
   const activeCheckouts = checkouts.filter((c) => !c.returnedDate);
-  const filteredAssets = assets.filter(
-    (a) => getAvailableQty(a, checkouts) > 0 && matchesAssetSearch(a, assetSearch, categories)
+  const filteredAssets = useMemo(
+    () =>
+      assets.filter((a) => {
+        const out = checkedOutByAssetId.get(a.id) || 0;
+        return Math.max(0, (a.totalQuantity || 0) - out) > 0 && matchesAssetSearch(a, assetSearch, categories);
+      }),
+    [assets, checkedOutByAssetId, assetSearch, categories]
   );
 
   const effectiveDuration = useCustom ? parseInt(customDays, 10) || 0 : durationDays;
@@ -65,30 +99,40 @@ const CheckoutScreen = ({
       showToast(t('invalidDuration'), 'error');
       return;
     }
-    const maxAvail = getAvailableQty(selectedAsset, checkouts);
-    if (qty < 1 || qty > maxAvail) {
+    const liveAsset = assets.find((x) => x.id === selectedAsset?.id);
+    const maxAvail = liveAsset ? getAvailableQty(liveAsset, checkouts) : 0;
+    const parsedQty = parseInt(qty, 10) || 0;
+    if (!liveAsset || parsedQty < 1 || parsedQty > maxAvail) {
       showToast(t('insufficientQty'), 'error');
       return;
     }
+    setQty(parsedQty);
     setStep(4);
   };
 
   const submitCheckout = () => {
     if (!canWrite) {
-      showToast(t('offlineReadOnly'), 'error');
+      showToast(readOnlyReason || t('offlineReadOnly'), 'error');
+      return;
+    }
+    const liveAsset = assets.find((x) => x.id === selectedAsset?.id);
+    const liveAvail = liveAsset ? getAvailableQty(liveAsset, checkouts) : 0;
+    const parsedQty = parseInt(qty, 10) || 0;
+    if (!liveAsset || parsedQty < 1 || liveAvail < parsedQty) {
+      showToast(t('insufficientQty'), 'error');
       return;
     }
     const dur = Math.max(1, effectiveDuration);
     const now = new Date();
     const co = {
       id: genId(),
-      assetId: selectedAsset.id,
-      assetName: selectedAsset.name,
+      assetId: liveAsset.id,
+      assetName: liveAsset.name,
       teamId: selectedTeam.id,
       teamName: selectedTeam.name,
       memberId: selectedMember.id,
       memberName: selectedMember.name,
-      quantity: Math.min(Math.max(1, qty), getAvailableQty(selectedAsset, checkouts)),
+      quantity: parsedQty,
       checkoutDate: now.toISOString(),
       dueDateDays: dur,
       dueDate: addDays(now, dur).toISOString(),
@@ -98,7 +142,7 @@ const CheckoutScreen = ({
       workshopId: activeWorkshopId,
     };
     setCheckouts((p) => [...p, co]);
-    onLogActivity?.('checkout_created', selectedAsset.name, `${selectedMember.name} (${selectedTeam.name}) · ×${co.quantity}`);
+    onLogActivity?.('checkout_created', liveAsset.name, `${selectedMember.name} (${selectedTeam.name}) · ×${co.quantity}`);
     showToast(t('checkoutSuccess'));
     reset();
   };
@@ -304,10 +348,11 @@ const CheckoutScreen = ({
             <EmptyState message={t('noMatchingAssets')} />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {filteredAssets.map((a) => {
-                const cat = categories.find((c) => c.id === a.category);
+              {filteredAssets.map((a, idx) => {
+                const cat = categoryById.get(a.category);
                 const catColor = cat?.color || '#64748b';
-                const avail = getAvailableQty(a, checkouts);
+                const out = checkedOutByAssetId.get(a.id) || 0;
+                const avail = Math.max(0, (a.totalQuantity || 0) - out);
                 const { location } = extractLocation(a);
                 return (
                   <button
@@ -319,7 +364,9 @@ const CheckoutScreen = ({
                       setStep(2);
                     }}
                     className={`w-full text-left rounded-2xl p-3.5 border flex items-center gap-3 transition-colors ${
-                      selectedAsset?.id === a.id ? 'bg-amber-500/15 border-amber-500' : 'bg-card-alt card-interactive'
+                      idx >= 10 ? 'asset-card-deferred ' : ''
+                    }${
+                      selectedAsset?.id === a.id ? 'bg-amber-500/15 border-amber-500' : 'bg-card-list card-interactive'
                     }`}
                   >
                     <div
@@ -424,10 +471,21 @@ const CheckoutScreen = ({
           <Input
             label={`${t('checkoutQty')} (max ${availForSelected})`}
             type="number"
+            inputMode="numeric"
             min="1"
             max={availForSelected}
             value={qty}
-            onChange={(e) => setQty(Math.min(Math.max(1, parseInt(e.target.value, 10) || 1), availForSelected))}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (raw === '') {
+                setQty('');
+              } else {
+                setQty(Math.min(Math.max(1, parseInt(raw, 10) || 1), availForSelected));
+              }
+            }}
+            onBlur={() =>
+              setQty((prev) => Math.min(Math.max(1, parseInt(prev, 10) || 1), Math.max(1, availForSelected)))
+            }
           />
 
           <div className="space-y-2">

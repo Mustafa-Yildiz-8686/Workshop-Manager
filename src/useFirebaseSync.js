@@ -565,7 +565,7 @@ const useFirebaseSync = ({ onRoomMissing }) => {
       let code = '';
       for (let attempt = 0; attempt < 5; attempt++) {
         const candidate = generateRoomCode();
-        const snap = await get(ref(db, `rooms/${candidate}`));
+        const snap = await get(ref(db, `rooms/${candidate}/createdAt`));
         if (!snap.exists()) {
           code = candidate;
           break;
@@ -623,11 +623,14 @@ const useFirebaseSync = ({ onRoomMissing }) => {
         return { success: false, error: 'auth_failed' };
       }
 
-      const roomRef = ref(db, `rooms/${upperCode}`);
       try {
-        const snapshot = await get(roomRef);
-        if (!snapshot.exists()) {
-          return { success: false, error: 'not_found' };
+        // Lightweight existence probe (~30 bytes) instead of downloading full room twice on mobile
+        const createdSnap = await get(ref(db, `rooms/${upperCode}/createdAt`));
+        if (!createdSnap.exists()) {
+          const wsSnap = await get(ref(db, `rooms/${upperCode}/workshops`));
+          if (!wsSnap.exists()) {
+            return { success: false, error: 'not_found' };
+          }
         }
         setRoomState(EMPTY_ROOM_STATE);
         setRoomCode(upperCode);

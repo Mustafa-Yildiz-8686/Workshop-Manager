@@ -27,3 +27,5 @@ dev-dist/
 
 backups/
 notes/
+*-rtdb-export*.json
+workshop-backup-*.json

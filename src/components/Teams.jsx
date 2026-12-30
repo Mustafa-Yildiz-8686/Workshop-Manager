@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, Plus, Edit2, Trash2, Check, X } from 'lucide-react';
 import { Modal, ConfirmDialog, Btn, Input, EmptyState } from './UI';
 import { NavIllustration } from './Illustrations';
@@ -23,6 +23,14 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
   const [showAddTeam, setShowAddTeam] = useState(false);
   const [newTeamForm, setNewTeamForm] = useState({ name: '', color: '#3b82f6' });
   const [confirmDelTeam, setConfirmDelTeam] = useState(null);
+
+  useEffect(() => {
+    if (selectedTeam && !teams.some((t2) => t2.id === selectedTeam.id)) {
+      setSelectedTeam(null);
+      setIsEditing(false);
+      setEditingMemberId(null);
+    }
+  }, [selectedTeam, teams]);
 
   const activeCheckouts = checkouts.filter((c) => !c.returnedDate);
   const getTeamCheckouts = (tid) => activeCheckouts.filter((c) => c.teamId === tid);
@@ -104,8 +112,9 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
     setSelectedTeam(null);
   };
 
-  if (selectedTeam) {
-    const tm = teams.find((t2) => t2.id === selectedTeam.id) || selectedTeam;
+  const liveSelectedTeam = selectedTeam ? teams.find((t2) => t2.id === selectedTeam.id) : null;
+  if (liveSelectedTeam) {
+    const tm = liveSelectedTeam;
     const members = tm.members || [];
     const tCheckouts = getTeamCheckouts(tm.id);
 
@@ -345,7 +354,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
                 key={tm.id}
                 type="button"
                 onClick={() => setSelectedTeam(tm)}
-                className="relative overflow-hidden w-full text-left bg-card-alt rounded-2xl p-4 pl-5 border card-interactive transition-all group"
+                className="relative overflow-hidden w-full text-left bg-card-list rounded-2xl p-4 pl-5 border card-interactive transition-all group"
               >
                 <span className="absolute left-0 top-0 bottom-0 w-1.5" style={{ backgroundColor: tm.color }} />
                 <div className="flex items-center gap-3.5">
