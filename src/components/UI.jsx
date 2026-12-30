@@ -1,9 +1,29 @@
-import React, { useEffect, useId, useRef } from 'react';
-import { CheckCircle, AlertCircle, Info, X, AlertTriangle } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { CheckCircle, AlertCircle, Info, X, AlertTriangle, Eye, EyeOff } from 'lucide-react';
 
 const CRATE_ART = `${import.meta.env.BASE_URL}illustrations/tool-crate.webp`;
 
 export const Toast = ({ toast, onClose }) => {
+  const popRef = useRef(null);
+
+  useEffect(() => {
+    const el = popRef.current;
+    if (!toast || !el) return;
+    try {
+      if (!el.hasAttribute('popover')) {
+        el.setAttribute('popover', 'manual');
+      }
+      if (typeof el.showPopover === 'function') {
+        if (el.matches(':popover-open')) {
+          el.hidePopover();
+        }
+        el.showPopover();
+      }
+    } catch {
+      // Fallback to fixed z-index positioning if Popover API isn't supported
+    }
+  }, [toast]);
+
   if (!toast) return null;
   const message = typeof toast === 'string' ? toast : toast.message;
   const type = typeof toast === 'string' ? 'success' : toast.type || 'success';
@@ -17,21 +37,27 @@ export const Toast = ({ toast, onClose }) => {
 
   return (
     <div
+      ref={popRef}
+      {...{ popover: 'manual' }}
       role="status"
       aria-live="polite"
-      className={`fixed top-4 left-1/2 -translate-x-1/2 z-[100] backdrop-blur-md border px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 min-w-[280px] max-w-[92vw] ${styles[type] || styles.success}`}
-      style={{ animation: 'slideDown 0.24s ease' }}
+      className="toast-popover"
     >
-      <Icon size={18} className="shrink-0" />
-      <span className="flex-1 text-sm font-semibold">{message}</span>
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label="Close notification"
-        className="p-1 rounded-lg hover:bg-white/15 transition-colors"
+      <div
+        className={`backdrop-blur-md border px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 min-w-[280px] max-w-[92vw] ${styles[type] || styles.success}`}
+        style={{ animation: 'slideDown 0.22s ease' }}
       >
-        <X size={15} />
-      </button>
+        <Icon size={18} className="shrink-0" />
+        <span className="flex-1 text-sm font-semibold">{message}</span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close notification"
+          className="p-1 rounded-lg hover:bg-white/15 transition-colors"
+        >
+          <X size={15} />
+        </button>
+      </div>
     </div>
   );
 };
@@ -237,6 +263,63 @@ export const Input = ({ label, error, hint, className = '', ...props }) => (
     {error && <p className="text-xs text-rose-500 font-medium">{error}</p>}
   </div>
 );
+
+export const PasswordField = ({
+  label,
+  value,
+  onChange,
+  placeholder,
+  error,
+  statusText,
+  statusOk,
+  showToggleLabel = 'Show password',
+  hideToggleLabel = 'Hide password',
+  className = '',
+  ...props
+}) => {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div className="space-y-1.5">
+      {(label || statusText) && (
+        <div className="flex items-center justify-between gap-2">
+          {label && <label className="block text-xs font-bold uppercase tracking-wider text-muted">{label}</label>}
+          {statusText && (
+            <span
+              className={`text-[11px] font-bold ${
+                statusOk ? 'text-emerald-500' : 'text-amber-500'
+              }`}
+            >
+              {statusText}
+            </span>
+          )}
+        </div>
+      )}
+      <div className="relative">
+        <input
+          {...props}
+          type={visible ? 'text' : 'password'}
+          value={value}
+          onChange={onChange}
+          placeholder={placeholder}
+          className={`w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-input text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/70 transition-all ${
+            error ? 'border-rose-500 ring-1 ring-rose-500/40' : ''
+          } border ${className}`}
+        />
+        <button
+          type="button"
+          onClick={() => setVisible((v) => !v)}
+          aria-label={visible ? hideToggleLabel : showToggleLabel}
+          title={visible ? hideToggleLabel : showToggleLabel}
+          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-muted hover:text-heading transition-colors"
+        >
+          {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+        </button>
+      </div>
+      {error && <p className="text-xs text-rose-500 font-medium">{error}</p>}
+    </div>
+  );
+};
 
 export const Btn = ({ children, variant = 'primary', className = '', type = 'button', ...props }) => {
   const base =

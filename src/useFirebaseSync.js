@@ -617,63 +617,104 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     }
   }, [roomCode, ensureMemberSession]);
 
-  // Admin operation: Set or rotate the Team Leader Password directly from Site Admin Panel
-  const setLeaderPassword = useCallback(async (newPassword) => {
+  // Admin operation: Set or rotate the Team Leader Password directly from Site Admin Panel (with live auth verification)
+  const setLeaderPassword = useCallback(async (newPassword, currentLeaderPass = '') => {
     if (auth.currentUser?.email !== ROLE_EMAILS.admin) {
-      return { success: false, error: 'Admin privileges required' };
+      return { success: false, error: 'admin_required' };
     }
     const cleanPass = String(newPassword || '').trim();
+    const cleanPrev = String(currentLeaderPass || '').trim();
     if (cleanPass.length < 6) {
       return { success: false, error: 'min_length' };
     }
 
     const provAuth = getProvisionerAuth();
+    let storedPass = null;
     try {
-      // Check if leader account already exists via stored adminSecrets
       const secSnap = await get(ref(db, 'adminSecrets/leaderPass'));
       if (secSnap.exists() && secSnap.val()) {
-        const cred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, secSnap.val());
-        await updatePassword(cred.user, cleanPass);
-        await signOut(provAuth);
-      } else {
+        storedPass = String(secSnap.val());
+      }
+    } catch {
+      // /adminSecrets may not be readable yet if updated database.rules.json hasn't been pasted into Firebase Console
+    }
+
+    const prevToTry = cleanPrev || storedPass;
+
+    try {
+      let updated = false;
+      if (prevToTry) {
+        try {
+          const cred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, prevToTry);
+          await updatePassword(cred.user, cleanPass);
+          await signOut(provAuth);
+          updated = true;
+        } catch {
+          if (cleanPrev) {
+            return { success: false, error: 'wrong_password' };
+          }
+        }
+      }
+
+      if (!updated) {
         try {
           const cred = await createUserWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, cleanPass);
           if (cred.user) await signOut(provAuth);
         } catch (createErr) {
           if (createErr?.code === 'auth/email-already-in-use') {
-            // Try signing in with the new password in case it matches existing
-            const cred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, cleanPass);
-            if (cred.user) await signOut(provAuth);
+            try {
+              const cred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, cleanPass);
+              if (cred.user) await signOut(provAuth);
+            } catch {
+              return { success: false, error: 'leader_current_pass_needed' };
+            }
+          } else if (
+            createErr?.code === 'auth/operation-not-allowed' ||
+            createErr?.code === 'auth/admin-restricted-operation'
+          ) {
+            return { success: false, error: 'signup_disabled' };
           } else {
-            throw createErr;
+            return { success: false, error: createErr?.message || 'unknown' };
           }
         }
       }
 
-      await set(ref(db, 'adminSecrets/leaderPass'), cleanPass);
-      await set(ref(db, 'config/leaderEnabled'), true);
-      return { success: true };
+      // Verify round-trip login on Firebase Auth servers so success is 100% guaranteed
+      const verifyCred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, cleanPass);
+      if (verifyCred.user) await signOut(provAuth);
+
+      let rulesSynced = true;
+      try {
+        await set(ref(db, 'adminSecrets/leaderPass'), cleanPass);
+        await set(ref(db, 'config/leaderEnabled'), true);
+      } catch {
+        rulesSynced = false;
+      }
+
+      return { success: true, verified: true, rulesSynced };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'unknown' };
     }
   }, []);
 
-  // Admin operation: Rotate Admin Password (supports optional re-auth when session is old)
+  // Admin operation: Rotate Admin Password (requires & re-verifies current password upfront)
   const changeAdminPassword = useCallback(async (newPassword, currentPassword = '') => {
     if (!auth.currentUser || auth.currentUser.email !== ROLE_EMAILS.admin) {
-      return { success: false, error: 'Admin privileges required' };
+      return { success: false, error: 'admin_required' };
     }
     const cleanPass = String(newPassword || '').trim();
+    const cleanCurrent = String(currentPassword || '').trim();
+    if (!cleanCurrent) {
+      return { success: false, error: 'current_pass_required' };
+    }
     if (cleanPass.length < 6) {
       return { success: false, error: 'min_length' };
     }
     try {
-      if (String(currentPassword || '').trim()) {
-        const credential = EmailAuthProvider.credential(ROLE_EMAILS.admin, String(currentPassword).trim());
-        await reauthenticateWithCredential(auth.currentUser, credential);
-      }
+      const credential = EmailAuthProvider.credential(ROLE_EMAILS.admin, cleanCurrent);
+      await reauthenticateWithCredential(auth.currentUser, credential);
       await updatePassword(auth.currentUser, cleanPass);
-      return { success: true };
+      return { success: true, verified: true };
     } catch (err) {
       if (err?.code === 'auth/requires-recent-login') {
         return { success: false, error: 'requires_recent_login' };
@@ -685,7 +726,7 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
       ) {
         return { success: false, error: 'wrong_password' };
       }
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'unknown' };
     }
   }, []);
 

@@ -161,21 +161,22 @@ const FirstRunWizard = ({
                     <Cloud size={14} />
                     {t('joinWithRoomCode')}
                   </p>
-                  <div className="flex gap-2">
+                  <div className="flex flex-col gap-2.5">
                     <input
                       value={quickCode}
                       onChange={(e) => setQuickCode(e.target.value.toUpperCase())}
-                      onKeyDown={(e) => e.key === 'Enter' && onJoinRoomCode(quickCode)}
+                      onKeyDown={(e) => e.key === 'Enter' && quickCode.trim().length >= 4 && onJoinRoomCode(quickCode)}
                       placeholder={t('enterRoomCode')}
                       maxLength={8}
-                      className="flex-1 px-3 py-2.5 rounded-xl bg-input border text-sm text-center font-mono-tech font-bold tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-input border text-sm text-center font-mono-tech font-bold tracking-[0.25em] uppercase focus:outline-none focus:ring-2 focus:ring-teal-500"
                     />
                     <Btn
                       variant="teal"
+                      className="w-full"
                       onClick={() => onJoinRoomCode(quickCode)}
                       disabled={syncLoading || quickCode.trim().length < 4}
                     >
-                      {syncLoading ? '...' : t('joinRoom')}
+                      {syncLoading ? t('connecting') : t('joinRoom')}
                     </Btn>
                   </div>
                 </div>

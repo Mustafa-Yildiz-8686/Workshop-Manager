@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import {
   Trash2, RefreshCw, Database, Shield, LogIn, KeyRound,
-  Download, RotateCcw, Activity, Plus, CheckCircle2, MapPin, Upload, Lock
+  Download, RotateCcw, Activity, Plus, CheckCircle2, MapPin, Upload, Lock, AlertCircle
 } from 'lucide-react';
 import { db } from '../firebase';
 import { ref, onValue, off, remove, get, set } from '@firebase/database';
-import { Modal, ConfirmDialog, Btn, Badge } from './UI';
+import { Modal, ConfirmDialog, Btn, Badge, PasswordField } from './UI';
 import { migrateAssetToV3, toIdMap } from '../helpers';
 
 const countCollection = (col) => {
@@ -39,16 +39,32 @@ const AdminPanel = ({
   const [adminTab, setAdminTab] = useState('rooms'); // 'rooms' | 'roles' | 'data' | 'logs'
   const [password, setPassword] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [adminLoginError, setAdminLoginError] = useState('');
 
   const [rooms, setRooms] = useState([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
+  const [creatingRoom, setCreatingRoom] = useState(false);
   const [confirmDelRoom, setConfirmDelRoom] = useState(null);
 
+  // Detailed Team Leader Password state
+  const [currentLeaderPass, setCurrentLeaderPass] = useState('');
+  const [needsCurrentLeaderPass, setNeedsCurrentLeaderPass] = useState(false);
   const [newLeaderPass, setNewLeaderPass] = useState('');
+  const [confirmLeaderPass, setConfirmLeaderPass] = useState('');
+  const [leaderSaving, setLeaderSaving] = useState(false);
+  const [leaderFeedback, setLeaderFeedback] = useState(null);
+
+  // Detailed Admin Password state
   const [currentAdminPass, setCurrentAdminPass] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
-  const [roleBusy, setRoleBusy] = useState(false);
+  const [confirmAdminPass, setConfirmAdminPass] = useState('');
+  const [adminSaving, setAdminSaving] = useState(false);
+  const [adminFeedback, setAdminFeedback] = useState(null);
+
+  // Member permission & cloud migration feedback
+  const [memberPermFeedback, setMemberPermFeedback] = useState('');
   const [migratingCloud, setMigratingCloud] = useState(false);
+  const [migrationFeedback, setMigrationFeedback] = useState(null);
 
   const isAdmin = role === 'admin';
 
@@ -86,12 +102,15 @@ const AdminPanel = ({
   const handleUnlock = async () => {
     if (!password.trim()) return;
     setAuthLoading(true);
-    const res = await onSignInAdmin(password);
+    setAdminLoginError('');
+    const res = await onSignInAdmin(password.trim());
     setAuthLoading(false);
     setPassword('');
     if (!res?.success) {
+      setAdminLoginError(t('wrongPassword'));
       showToast(t('wrongPassword'), 'error');
     } else {
+      setAdminLoginError('');
       showToast(`${t('roleUnlockedToast')} ${t('roleAdmin')}`);
     }
   };
@@ -132,41 +151,97 @@ const AdminPanel = ({
   };
 
   const handleSaveLeaderPass = async () => {
-    if (newLeaderPass.trim().length < 6) {
+    const cleanNew = newLeaderPass.trim();
+    const cleanConfirm = confirmLeaderPass.trim();
+    if (cleanNew.length < 6) {
+      setLeaderFeedback({ type: 'error', text: t('passwordMinLength') });
       showToast(t('passwordMinLength'), 'error');
       return;
     }
-    setRoleBusy(true);
-    const res = await onSetLeaderPassword(newLeaderPass.trim());
-    setRoleBusy(false);
+    if (cleanNew !== cleanConfirm) {
+      setLeaderFeedback({ type: 'error', text: t('passwordsMismatch') });
+      showToast(t('passwordsMismatch'), 'error');
+      return;
+    }
+    setLeaderSaving(true);
+    setLeaderFeedback(null);
+    const res = await onSetLeaderPassword(cleanNew, currentLeaderPass.trim());
+    setLeaderSaving(false);
+
     if (res?.success) {
+      setCurrentLeaderPass('');
       setNewLeaderPass('');
+      setConfirmLeaderPass('');
+      setNeedsCurrentLeaderPass(false);
+      setLeaderFeedback({
+        type: 'success',
+        text: t('leaderPassVerifiedMsg'),
+        hint: res.rulesSynced === false ? t('leaderPassRulesHint') : '',
+      });
       showToast(t('leaderPassUpdated'));
+    } else if (res?.error === 'leader_current_pass_needed') {
+      setNeedsCurrentLeaderPass(true);
+      setLeaderFeedback({ type: 'error', text: t('leaderCurrentPassNeeded') });
+      showToast(t('leaderCurrentPassNeeded'), 'error');
+    } else if (res?.error === 'wrong_password') {
+      setLeaderFeedback({ type: 'error', text: t('wrongPassword') });
+      showToast(t('wrongPassword'), 'error');
+    } else if (res?.error === 'signup_disabled') {
+      setLeaderFeedback({ type: 'error', text: t('firebaseSignupDisabledErr') });
+      showToast(t('firebaseSignupDisabledErr'), 'error');
+    } else if (res?.error === 'min_length') {
+      setLeaderFeedback({ type: 'error', text: t('passwordMinLength') });
+      showToast(t('passwordMinLength'), 'error');
     } else {
-      showToast(res?.error || 'Error', 'error');
+      const msg = res?.error || 'Error';
+      setLeaderFeedback({ type: 'error', text: msg });
+      showToast(msg, 'error');
     }
   };
 
   const handleSaveAdminPass = async () => {
-    if (newAdminPass.trim().length < 6) {
+    const cleanCurrent = currentAdminPass.trim();
+    const cleanNew = newAdminPass.trim();
+    const cleanConfirm = confirmAdminPass.trim();
+    if (!cleanCurrent) {
+      setAdminFeedback({ type: 'error', text: t('adminCurrentPassRequired') });
+      showToast(t('adminCurrentPassRequired'), 'error');
+      return;
+    }
+    if (cleanNew.length < 6) {
+      setAdminFeedback({ type: 'error', text: t('passwordMinLength') });
       showToast(t('passwordMinLength'), 'error');
       return;
     }
-    setRoleBusy(true);
-    const res = await onChangeAdminPassword(newAdminPass.trim(), currentAdminPass.trim());
-    setRoleBusy(false);
+    if (cleanNew !== cleanConfirm) {
+      setAdminFeedback({ type: 'error', text: t('passwordsMismatch') });
+      showToast(t('passwordsMismatch'), 'error');
+      return;
+    }
+    setAdminSaving(true);
+    setAdminFeedback(null);
+    const res = await onChangeAdminPassword(cleanNew, cleanCurrent);
+    setAdminSaving(false);
+
     if (res?.success) {
       setCurrentAdminPass('');
       setNewAdminPass('');
+      setConfirmAdminPass('');
+      setAdminFeedback({ type: 'success', text: t('adminPassVerifiedMsg') });
       showToast(t('adminPassUpdated'));
-    } else if (res?.error === 'requires_recent_login') {
+    } else if (res?.error === 'requires_recent_login' || res?.error === 'current_pass_required') {
+      setAdminFeedback({ type: 'error', text: t('adminPassRequiresRecentLogin') });
       showToast(t('adminPassRequiresRecentLogin'), 'error');
     } else if (res?.error === 'wrong_password') {
+      setAdminFeedback({ type: 'error', text: t('wrongPassword') });
       showToast(t('wrongPassword'), 'error');
     } else if (res?.error === 'min_length') {
+      setAdminFeedback({ type: 'error', text: t('passwordMinLength') });
       showToast(t('passwordMinLength'), 'error');
     } else {
-      showToast(res?.error || 'Error', 'error');
+      const msg = res?.error || 'Error';
+      setAdminFeedback({ type: 'error', text: msg });
+      showToast(msg, 'error');
     }
   };
 
@@ -174,16 +249,21 @@ const AdminPanel = ({
   const handleApplyCloudLocationMigration = async () => {
     if (!activeRoomCode) return;
     setMigratingCloud(true);
+    setMigrationFeedback(null);
     try {
+      let count = 0;
       const snap = await get(ref(db, `rooms/${activeRoomCode}/assets`));
       if (snap.exists()) {
         const rawVal = snap.val();
         const list = (Array.isArray(rawVal) ? rawVal : Object.values(rawVal)).filter(Boolean);
         const migrated = list.map(migrateAssetToV3);
+        count = migrated.length;
         await set(ref(db, `rooms/${activeRoomCode}/assets`), toIdMap(migrated));
       }
+      setMigrationFeedback({ type: 'success', text: `${t('migrateLocationsDone')} (${count})` });
       showToast(t('migrateLocationsDone'));
     } catch (err) {
+      setMigrationFeedback({ type: 'error', text: err.message });
       showToast(err.message, 'error');
     }
     setMigratingCloud(false);
@@ -191,6 +271,7 @@ const AdminPanel = ({
 
   const handleClose = () => {
     setPassword('');
+    setAdminLoginError('');
     onClose();
   };
 
@@ -224,17 +305,34 @@ const AdminPanel = ({
               <p className="text-sm font-bold text-heading">{t('roleAdmin')}</p>
               <p className="text-xs text-muted leading-relaxed">{t('adminSignInDesc')}</p>
             </div>
-            <input
-              type="password"
+            <PasswordField
               autoFocus
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (adminLoginError) setAdminLoginError('');
+              }}
               onKeyDown={(e) => e.key === 'Enter' && handleUnlock()}
               placeholder={t('adminPassword')}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+              showToggleLabel={t('showPassword')}
+              hideToggleLabel={t('hidePassword')}
+              autoComplete="current-password"
             />
+            {adminLoginError && (
+              <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs font-semibold text-rose-500">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{adminLoginError}</span>
+              </div>
+            )}
             <Btn className="w-full" onClick={handleUnlock} disabled={authLoading || !password.trim()}>
-              {authLoading ? '...' : t('unlock')}
+              {authLoading ? (
+                <>
+                  <RefreshCw size={15} className="animate-spin" />
+                  {t('signingInBtn')}
+                </>
+              ) : (
+                t('unlock')
+              )}
             </Btn>
           </div>
         ) : (
@@ -294,10 +392,15 @@ const AdminPanel = ({
                   {onCreateRoom && (
                     <button
                       type="button"
-                      onClick={onCreateRoom}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl btn-workshop-primary text-xs font-bold"
+                      disabled={creatingRoom}
+                      onClick={async () => {
+                        setCreatingRoom(true);
+                        await onCreateRoom();
+                        setCreatingRoom(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl btn-workshop-primary text-xs font-bold disabled:opacity-50"
                     >
-                      <Plus size={14} />
+                      {creatingRoom ? <RefreshCw size={14} className="animate-spin" /> : <Plus size={14} />}
                       {t('createRoom')}
                     </button>
                   )}
@@ -377,18 +480,105 @@ const AdminPanel = ({
                     <h3 className="text-sm font-bold text-heading">{t('setLeaderPassTitle')}</h3>
                   </div>
                   <p className="text-xs text-muted leading-relaxed">{t('setLeaderPassDesc')}</p>
-                  <div className="flex gap-2">
-                    <input
-                      type="password"
-                      value={newLeaderPass}
-                      onChange={(e) => setNewLeaderPass(e.target.value)}
-                      placeholder={t('newLeaderPassPlaceholder')}
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+
+                  {needsCurrentLeaderPass && (
+                    <PasswordField
+                      label={t('currentLeaderPassLabel')}
+                      value={currentLeaderPass}
+                      onChange={(e) => {
+                        setCurrentLeaderPass(e.target.value);
+                        if (leaderFeedback?.type === 'error') setLeaderFeedback(null);
+                      }}
+                      placeholder={t('currentLeaderPassPlaceholder')}
+                      showToggleLabel={t('showPassword')}
+                      hideToggleLabel={t('hidePassword')}
+                      autoComplete="current-password"
                     />
-                    <Btn onClick={handleSaveLeaderPass} disabled={roleBusy || newLeaderPass.trim().length < 6}>
-                      {t('save')}
-                    </Btn>
-                  </div>
+                  )}
+
+                  <PasswordField
+                    label={t('newPasswordLabel')}
+                    value={newLeaderPass}
+                    onChange={(e) => {
+                      setNewLeaderPass(e.target.value);
+                      if (leaderFeedback) setLeaderFeedback(null);
+                    }}
+                    placeholder={t('newLeaderPassPlaceholder')}
+                    statusText={
+                      newLeaderPass.length > 0
+                        ? newLeaderPass.trim().length >= 6
+                          ? t('minCharsMet')
+                          : t('minCharsNeeded')
+                        : ''
+                    }
+                    statusOk={newLeaderPass.trim().length >= 6}
+                    showToggleLabel={t('showPassword')}
+                    hideToggleLabel={t('hidePassword')}
+                    autoComplete="new-password"
+                  />
+
+                  <PasswordField
+                    label={t('confirmPasswordLabel')}
+                    value={confirmLeaderPass}
+                    onChange={(e) => {
+                      setConfirmLeaderPass(e.target.value);
+                      if (leaderFeedback) setLeaderFeedback(null);
+                    }}
+                    onKeyDown={(e) => e.key === 'Enter' && handleSaveLeaderPass()}
+                    placeholder={t('confirmPasswordPlaceholder')}
+                    statusText={
+                      confirmLeaderPass.length > 0
+                        ? confirmLeaderPass.trim() === newLeaderPass.trim()
+                          ? t('passwordsMatch')
+                          : t('passwordsMismatch')
+                        : ''
+                    }
+                    statusOk={confirmLeaderPass.length > 0 && confirmLeaderPass.trim() === newLeaderPass.trim()}
+                    showToggleLabel={t('showPassword')}
+                    hideToggleLabel={t('hidePassword')}
+                    autoComplete="new-password"
+                  />
+
+                  <Btn
+                    className="w-full"
+                    onClick={handleSaveLeaderPass}
+                    disabled={
+                      leaderSaving ||
+                      newLeaderPass.trim().length < 6 ||
+                      newLeaderPass.trim() !== confirmLeaderPass.trim()
+                    }
+                  >
+                    {leaderSaving ? (
+                      <>
+                        <RefreshCw size={15} className="animate-spin" />
+                        {t('savingBtn')}
+                      </>
+                    ) : (
+                      t('save')
+                    )}
+                  </Btn>
+
+                  {leaderFeedback && (
+                    <div
+                      className={`px-3.5 py-2.5 rounded-xl border text-xs space-y-1 ${
+                        leaderFeedback.type === 'success'
+                          ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-500'
+                          : 'bg-rose-500/12 border-rose-500/30 text-rose-500'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 font-bold">
+                        {leaderFeedback.type === 'success' ? (
+                          <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                        )}
+                        <span>{leaderFeedback.text}</span>
+                      </div>
+                      {leaderFeedback.hint && (
+                        <p className="text-[11px] text-muted pl-5 font-normal">{leaderFeedback.hint}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Change Admin Password */}
@@ -397,25 +587,100 @@ const AdminPanel = ({
                     <Badge color="#f59e0b">{t('roleAdmin')}</Badge>
                     <h3 className="text-sm font-bold text-heading">{t('changeAdminPassTitle')}</h3>
                   </div>
-                  <input
-                    type="password"
+
+                  <PasswordField
+                    label={t('currentPasswordLabel')}
                     value={currentAdminPass}
-                    onChange={(e) => setCurrentAdminPass(e.target.value)}
+                    onChange={(e) => {
+                      setCurrentAdminPass(e.target.value);
+                      if (adminFeedback) setAdminFeedback(null);
+                    }}
                     placeholder={t('currentAdminPassPlaceholder')}
-                    className="w-full px-3.5 py-2 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    showToggleLabel={t('showPassword')}
+                    hideToggleLabel={t('hidePassword')}
+                    autoComplete="current-password"
                   />
-                  <div className="flex gap-2">
-                    <input
-                      type="password"
-                      value={newAdminPass}
-                      onChange={(e) => setNewAdminPass(e.target.value)}
-                      placeholder={t('newAdminPassPlaceholder')}
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
-                    />
-                    <Btn variant="secondary" onClick={handleSaveAdminPass} disabled={roleBusy || newAdminPass.trim().length < 6}>
-                      {t('save')}
-                    </Btn>
-                  </div>
+
+                  <PasswordField
+                    label={t('newPasswordLabel')}
+                    value={newAdminPass}
+                    onChange={(e) => {
+                      setNewAdminPass(e.target.value);
+                      if (adminFeedback) setAdminFeedback(null);
+                    }}
+                    placeholder={t('newAdminPassPlaceholder')}
+                    statusText={
+                      newAdminPass.length > 0
+                        ? newAdminPass.trim().length >= 6
+                          ? t('minCharsMet')
+                          : t('minCharsNeeded')
+                        : ''
+                    }
+                    statusOk={newAdminPass.trim().length >= 6}
+                    showToggleLabel={t('showPassword')}
+                    hideToggleLabel={t('hidePassword')}
+                    autoComplete="new-password"
+                  />
+
+                  <PasswordField
+                    label={t('confirmPasswordLabel')}
+                    value={confirmAdminPass}
+                    onChange={(e) => {
+                      setConfirmAdminPass(e.target.value);
+                      if (adminFeedback) setAdminFeedback(null);
+                    }}
+                    onKeyDown={(e) => e.key === 'Enter' && handleSaveAdminPass()}
+                    placeholder={t('confirmPasswordPlaceholder')}
+                    statusText={
+                      confirmAdminPass.length > 0
+                        ? confirmAdminPass.trim() === newAdminPass.trim()
+                          ? t('passwordsMatch')
+                          : t('passwordsMismatch')
+                        : ''
+                    }
+                    statusOk={confirmAdminPass.length > 0 && confirmAdminPass.trim() === newAdminPass.trim()}
+                    showToggleLabel={t('showPassword')}
+                    hideToggleLabel={t('hidePassword')}
+                    autoComplete="new-password"
+                  />
+
+                  <Btn
+                    variant="secondary"
+                    className="w-full"
+                    onClick={handleSaveAdminPass}
+                    disabled={
+                      adminSaving ||
+                      !currentAdminPass.trim() ||
+                      newAdminPass.trim().length < 6 ||
+                      newAdminPass.trim() !== confirmAdminPass.trim()
+                    }
+                  >
+                    {adminSaving ? (
+                      <>
+                        <RefreshCw size={15} className="animate-spin" />
+                        {t('savingBtn')}
+                      </>
+                    ) : (
+                      t('save')
+                    )}
+                  </Btn>
+
+                  {adminFeedback && (
+                    <div
+                      className={`flex items-start gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-bold ${
+                        adminFeedback.type === 'success'
+                          ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-500'
+                          : 'bg-rose-500/12 border-rose-500/30 text-rose-500'
+                      }`}
+                    >
+                      {adminFeedback.type === 'success' ? (
+                        <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                      )}
+                      <span>{adminFeedback.text}</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Team Member Room Checkout Permission */}
@@ -427,18 +692,34 @@ const AdminPanel = ({
                   {!activeRoomCode ? (
                     <p className="text-xs text-faint">{t('noActiveRoomForTab')}</p>
                   ) : (
-                    <label className="flex items-start gap-3 cursor-pointer pt-1">
-                      <input
-                        type="checkbox"
-                        checked={roomState?.settings?.allowMemberCheckout !== false}
-                        onChange={(e) => onToggleMemberCheckout?.(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 rounded"
-                      />
-                      <div>
-                        <p className="text-sm font-semibold text-heading">{t('allowMemberCheckoutLabel')}</p>
-                        <p className="text-xs text-muted mt-0.5">{t('allowMemberCheckoutHint')}</p>
-                      </div>
-                    </label>
+                    <>
+                      <label className="flex items-start gap-3 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={roomState?.settings?.allowMemberCheckout !== false}
+                          onChange={async (e) => {
+                            const nextVal = e.target.checked;
+                            const ok = await onToggleMemberCheckout?.(nextVal);
+                            if (ok) {
+                              const msg = nextVal ? t('memberPermSavedOpen') : t('memberPermSavedReadOnly');
+                              setMemberPermFeedback(msg);
+                              showToast(msg);
+                            }
+                          }}
+                          className="mt-0.5 w-4 h-4 rounded"
+                        />
+                        <div>
+                          <p className="text-sm font-semibold text-heading">{t('allowMemberCheckoutLabel')}</p>
+                          <p className="text-xs text-muted mt-0.5">{t('allowMemberCheckoutHint')}</p>
+                        </div>
+                      </label>
+                      {memberPermFeedback && (
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-500 pt-1">
+                          <CheckCircle2 size={14} className="shrink-0" />
+                          <span>{memberPermFeedback}</span>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -471,10 +752,21 @@ const AdminPanel = ({
                   </div>
                   <p className="text-xs text-muted leading-relaxed">{t('migrateLocationsDesc')}</p>
                   {activeRoomCode ? (
-                    <Btn variant="teal" onClick={handleApplyCloudLocationMigration} disabled={migratingCloud}>
-                      <CheckCircle2 size={15} />
-                      {migratingCloud ? '...' : `${t('migrateLocationsBtn')} (${activeRoomCode})`}
-                    </Btn>
+                    <div className="space-y-2">
+                      <Btn variant="teal" onClick={handleApplyCloudLocationMigration} disabled={migratingCloud}>
+                        {migratingCloud ? <RefreshCw size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
+                        {migratingCloud ? t('savingBtn') : `${t('migrateLocationsBtn')} (${activeRoomCode})`}
+                      </Btn>
+                      {migrationFeedback && (
+                        <p
+                          className={`text-xs font-bold ${
+                            migrationFeedback.type === 'success' ? 'text-emerald-500' : 'text-rose-500'
+                          }`}
+                        >
+                          ✓ {migrationFeedback.text}
+                        </p>
+                      )}
+                    </div>
                   ) : (
                     <p className="text-xs text-faint">{t('noActiveRoomForTab')}</p>
                   )}
