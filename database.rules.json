@@ -56,9 +56,28 @@
           }
         },
         "checkouts": {
-          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true) || root.child('rooms').child($roomCode).child('settings/allowMemberCheckout').val() !== false)",
+          ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (auth.token.email === 'leader@workshop.local' && root.child('config/leaderEnabled').val() === true))",
           "$coId": {
-            ".validate": "newData.hasChildren(['id', 'assetId', 'assetName', 'teamId', 'memberId', 'quantity', 'checkoutDate', 'dueDate']) && newData.child('quantity').isNumber() && newData.child('quantity').val() >= 1"
+            ".write": "auth != null && root.child('rooms').child($roomCode).child('createdAt').exists() && root.child('rooms').child($roomCode).child('settings/allowMemberCheckout').val() !== false && ((!data.exists() && newData.exists() && !newData.child('returnedDate').exists() && $coId === newData.child('id').val() && (root.child('rooms').child($roomCode).child('assets/0').exists() || newData.child('quantity').val() <= root.child('rooms').child($roomCode).child('assets').child(newData.child('assetId').val()).child('totalQuantity').val()) && (!newData.child('createdBy').exists() || newData.child('createdBy').val() === auth.uid) && (!newData.child('createdTs').exists() || newData.child('createdTs').val() === now)) || (data.exists() && newData.exists() && !data.child('returnedDate').exists() && newData.child('returnedDate').isString() && newData.child('id').val() === data.child('id').val() && newData.child('assetId').val() === data.child('assetId').val() && newData.child('assetName').val() === data.child('assetName').val() && newData.child('teamId').val() === data.child('teamId').val() && newData.child('teamName').val() === data.child('teamName').val() && newData.child('memberId').val() === data.child('memberId').val() && newData.child('memberName').val() === data.child('memberName').val() && newData.child('quantity').val() === data.child('quantity').val() && newData.child('checkoutDate').val() === data.child('checkoutDate').val() && newData.child('dueDate').val() === data.child('dueDate').val() && newData.child('dueDateDays').val() === data.child('dueDateDays').val() && newData.child('notes').val() === data.child('notes').val() && newData.child('workshopId').val() === data.child('workshopId').val() && newData.child('createdBy').val() === data.child('createdBy').val() && newData.child('createdTs').val() === data.child('createdTs').val()) || (data.exists() && !newData.exists() && data.child('createdBy').val() === auth.uid && data.child('createdTs').val() > now - 60000))",
+            ".validate": "newData.hasChildren(['id', 'assetId', 'assetName', 'teamId', 'memberId', 'quantity', 'checkoutDate', 'dueDate']) && newData.child('id').isString() && newData.child('id').val().length <= 64 && newData.child('assetId').isString() && newData.child('assetId').val().length <= 64 && newData.child('assetName').isString() && newData.child('assetName').val().length <= 200 && newData.child('teamId').isString() && newData.child('teamId').val().length <= 64 && (!newData.hasChild('teamName') || (newData.child('teamName').isString() && newData.child('teamName').val().length <= 120)) && newData.child('memberId').isString() && newData.child('memberId').val().length <= 64 && (!newData.hasChild('memberName') || (newData.child('memberName').isString() && newData.child('memberName').val().length <= 120)) && newData.child('quantity').isNumber() && newData.child('quantity').val() >= 1 && newData.child('checkoutDate').isString() && newData.child('checkoutDate').val().length <= 40 && newData.child('dueDate').isString() && newData.child('dueDate').val().length <= 40 && (!newData.hasChild('dueDateDays') || newData.child('dueDateDays').isNumber()) && (!newData.hasChild('returnedDate') || (newData.child('returnedDate').isString() && newData.child('returnedDate').val().length <= 40)) && (!newData.hasChild('status') || (newData.child('status').isString() && newData.child('status').val().length <= 20)) && (!newData.hasChild('notes') || (newData.child('notes').isString() && newData.child('notes').val().length <= 400)) && (!newData.hasChild('workshopId') || (newData.child('workshopId').isString() && newData.child('workshopId').val().length <= 64)) && (!newData.hasChild('createdBy') || (newData.child('createdBy').isString() && newData.child('createdBy').val().length <= 128)) && (!newData.hasChild('createdTs') || newData.child('createdTs').isNumber())",
+            "id": { ".validate": true },
+            "assetId": { ".validate": true },
+            "assetName": { ".validate": true },
+            "teamId": { ".validate": true },
+            "teamName": { ".validate": true },
+            "memberId": { ".validate": true },
+            "memberName": { ".validate": true },
+            "quantity": { ".validate": true },
+            "checkoutDate": { ".validate": true },
+            "dueDate": { ".validate": true },
+            "dueDateDays": { ".validate": true },
+            "returnedDate": { ".validate": true },
+            "status": { ".validate": true },
+            "notes": { ".validate": true },
+            "workshopId": { ".validate": true },
+            "createdBy": { ".validate": true },
+            "createdTs": { ".validate": true },
+            "$other": { ".validate": false }
           }
         },
         "trash": {
@@ -68,10 +87,18 @@
           }
         },
         "logs": {
+          ".indexOn": ["timestamp"],
           ".write": "auth != null && auth.token.email === 'admin@workshop.local'",
           "$logId": {
-            ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (!data.exists() && newData.exists()))",
-            ".validate": "newData.hasChildren(['id', 'action', 'role', 'timestamp']) && newData.child('id').val() === $logId && newData.child('action').isString() && newData.child('action').val().length > 0 && newData.child('action').val().length <= 60 && newData.child('timestamp').isString() && newData.child('timestamp').val().length <= 40 && (!newData.hasChild('target') || (newData.child('target').isString() && newData.child('target').val().length <= 140)) && (!newData.hasChild('detail') || (newData.child('detail').isString() && newData.child('detail').val().length <= 200)) && ((auth.token.email === 'admin@workshop.local' && newData.child('role').val() === 'admin') || (auth.token.email === 'leader@workshop.local' && newData.child('role').val() === 'leader') || (auth.token.email !== 'admin@workshop.local' && auth.token.email !== 'leader@workshop.local' && newData.child('role').val() === 'member'))"
+            ".write": "auth != null && (auth.token.email === 'admin@workshop.local' || (!data.exists() && newData.exists() && root.child('rooms').child($roomCode).child('createdAt').exists()))",
+            ".validate": "newData.hasChildren(['id', 'action', 'role', 'timestamp']) && newData.child('id').val() === $logId && newData.child('action').isString() && newData.child('action').val().length > 0 && newData.child('action').val().length <= 60 && newData.child('timestamp').isString() && newData.child('timestamp').val().length <= 40 && (!newData.hasChild('target') || (newData.child('target').isString() && newData.child('target').val().length <= 140)) && (!newData.hasChild('detail') || (newData.child('detail').isString() && newData.child('detail').val().length <= 200)) && ((auth.token.email === 'admin@workshop.local' && newData.child('role').val() === 'admin') || (auth.token.email === 'leader@workshop.local' && newData.child('role').val() === 'leader') || (auth.token.email !== 'admin@workshop.local' && auth.token.email !== 'leader@workshop.local' && newData.child('role').val() === 'member'))",
+            "id": { ".validate": true },
+            "action": { ".validate": true },
+            "role": { ".validate": true },
+            "target": { ".validate": true },
+            "detail": { ".validate": true },
+            "timestamp": { ".validate": true },
+            "$other": { ".validate": false }
           }
         },
         "$other": {

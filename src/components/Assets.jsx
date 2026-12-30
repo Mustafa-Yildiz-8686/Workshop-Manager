@@ -11,6 +11,7 @@ import {
   fmtDate,
   today,
   TEAM_COLORS,
+  getSeedCategories,
   FIELD_LIMITS,
   matchesAssetSearch,
   migrateAssetToV3,
@@ -168,6 +169,7 @@ const AssetsScreen = ({
   const [editAsset, setEditAsset] = useState(null);
   const [showCatMgmt, setShowCatMgmt] = useState(false);
   const [showTrashModal, setShowTrashModal] = useState(false);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [catForm, setCatForm] = useState(null);
   const [catFormData, setCatFormData] = useState({ name: '', color: '#3b82f6' });
   const [confirmDel, setConfirmDel] = useState(null);
@@ -441,6 +443,22 @@ const AssetsScreen = ({
     setConfirmDelCat(null);
   };
 
+  const handleSeedDefaultCategories = () => {
+    if (!activeWorkshopId) return;
+    const created = getSeedCategories(lang).map((c) => ({
+      id: genId(),
+      name: c.name,
+      color: c.color,
+      workshopId: activeWorkshopId,
+    }));
+    setCategories((p) => [...p, ...created]);
+    if (created[0]) {
+      setForm((p) => ({ ...p, category: created[0].id }));
+    }
+    onLogActivity?.('category_added', `${created.length} default categories`);
+    showToast(t('categoriesSeededToast'));
+  };
+
   const renderAssetFormModal = () => (
     <Modal open={showForm} onClose={() => setShowForm(false)} title={editAsset ? t('editAsset') : t('addAsset')}>
       <div className="space-y-4">
@@ -466,6 +484,16 @@ const AssetsScreen = ({
               </option>
             ))}
           </select>
+          {categories.length === 0 && canWrite && (
+            <button
+              type="button"
+              onClick={handleSeedDefaultCategories}
+              className="text-xs font-bold text-teal-500 hover:underline pt-0.5 inline-flex items-center gap-1"
+            >
+              <Plus size={13} />
+              {t('seedDefaultCategoriesBtn')}
+            </button>
+          )}
           {errors.category && <p className="text-xs text-rose-500 font-medium">{errors.category}</p>}
         </div>
 
@@ -1067,7 +1095,7 @@ const AssetsScreen = ({
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={onEmptyTrash}
+                    onClick={() => setConfirmEmptyTrash(true)}
                     className="text-xs font-bold text-rose-500 hover:underline"
                   >
                     {t('emptyTrashBtn')}
@@ -1097,6 +1125,16 @@ const AssetsScreen = ({
             </>
           )}
         </div>
+        <ConfirmDialog
+          open={confirmEmptyTrash}
+          onClose={() => setConfirmEmptyTrash(false)}
+          onConfirm={() => {
+            onEmptyTrash?.();
+            setConfirmEmptyTrash(false);
+          }}
+          message={t('confirmEmptyTrash')}
+          t={t}
+        />
       </Modal>
 
       <ConfirmDialog

@@ -24,6 +24,9 @@ import {
   sanitizeRemoteCollection,
   computeCollectionDiff,
   toIdMap,
+  remapPatchKeys,
+  isCheckoutOversubscribed,
+  getSeedCategories,
   LS,
 } from '../src/helpers.js';
 
@@ -310,4 +313,43 @@ test('multi-room import honors preferredRoomCode and LS reports storage quota er
 test('source files contain no hardcoded password constants', () => {
   const syncSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'useFirebaseSync.js'), 'utf8');
   assert.equal(/PASS(?:WORD)?\s*=\s*['"][^'"]+['"]/i.test(syncSrc), false);
+});
+
+test('member patches address legacy list records by their stored key', () => {
+  const { keyById, isKeyedById, mapById, items } = sanitizeRemoteCollection([{ id: 'c1' }, { id: 'c2' }], 'checkouts');
+  assert.equal(isKeyedById, false);
+  const diff = computeCollectionDiff(mapById, [items[0], { id: 'c2', returnedDate: 'x' }], true);
+  assert.deepEqual(remapPatchKeys(diff.payload, keyById), { 1: { id: 'c2', returnedDate: 'x' } });
+  assert.deepEqual(remapPatchKeys({ new1: { id: 'new1' } }, keyById), { new1: { id: 'new1' } });
+});
+
+test('isCheckoutOversubscribed only rejects the later of two competing checkouts', () => {
+  const first = { id: 'a', assetId: 'x', quantity: 1, createdTs: 100 };
+  const second = { id: 'b', assetId: 'x', quantity: 1, createdTs: 105 };
+  const all = [first, second, { id: 'c', assetId: 'x', quantity: 1, returnedDate: 'y' }, { id: 'd', assetId: 'z', quantity: 9 }];
+  assert.equal(isCheckoutOversubscribed(first, all, 1), false);
+  assert.equal(isCheckoutOversubscribed(second, all, 1), true);
+  assert.equal(isCheckoutOversubscribed(second, all, 2), false);
+  // Records from before server timestamps existed always count as earlier
+  assert.equal(isCheckoutOversubscribed(first, [{ id: 'old', assetId: 'x', quantity: 1 }, first], 1), true);
+});
+
+test('default categories are localized with matching ids', () => {
+  assert.equal(getSeedCategories('tr')[0].name, 'El Aletleri');
+  assert.equal(getSeedCategories('en')[0].name, 'Hand Tools');
+  assert.deepEqual(getSeedCategories('tr').map((c) => c.id), getSeedCategories('en').map((c) => c.id));
+});
+
+test('every t() key used in the source exists in both languages', () => {
+  const root = path.join(__dirname, '..', 'src');
+  const files = [path.join(root, 'App.jsx'), ...fs.readdirSync(path.join(root, 'components')).map((f) => path.join(root, 'components', f))];
+  const actions = new Set();
+  for (const file of files) {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const [, key] of src.matchAll(/[^\w.]t\('([A-Za-z_]+)'\)/g)) {
+      assert.ok(translations.tr[key] && translations.en[key], `${path.basename(file)}: ${key}`);
+    }
+    for (const [, action] of src.matchAll(/(?:onLogActivity\?\.|logRoomActivity)\('([a-z_]+)'/g)) actions.add(action);
+  }
+  for (const action of actions) assert.ok(translations.tr[`log_${action}`], `log_${action}`);
 });

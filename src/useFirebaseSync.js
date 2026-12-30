@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { db, auth, getProvisionerAuth } from './firebase';
-import { ref, set, update, onValue, off, get } from '@firebase/database';
+import {
+  ref, set, update, remove, onValue, off, get, query, orderByChild, limitToLast, serverTimestamp,
+} from '@firebase/database';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -20,6 +22,8 @@ import {
   sanitizeRemoteCollection,
   toIdMap,
   computeCollectionDiff,
+  remapPatchKeys,
+  isCheckoutOversubscribed,
 } from './helpers';
 
 const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
@@ -99,6 +103,7 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
 
   const initialLoadDone = useRef(false);
   const remoteStateRef = useRef({});
+  const remoteArraysRef = useRef(new WeakSet()); // arrays that came from the server and must never be echoed back
   const pendingPatchesRef = useRef({});
   const pendingFullSetRef = useRef({});
   const flushTimersRef = useRef({});
@@ -243,8 +248,9 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     onWriteErrorRef.current?.(path, err);
     try {
       const snap = await get(ref(db, `rooms/${code}/${path}`));
-      const { items, isKeyedById, mapById } = sanitizeRemoteCollection(snap.val(), path);
-      remoteStateRef.current[path] = { mapById, isKeyedById, json: JSON.stringify(mapById) };
+      const { items, isKeyedById, mapById, keyById } = sanitizeRemoteCollection(snap.val(), path);
+      remoteStateRef.current[path] = { mapById, isKeyedById, keyById, json: JSON.stringify(mapById) };
+      remoteArraysRef.current.add(items);
       setRoomState((prev) => ({ ...prev, [path]: items }));
     } catch {
       // Listener will reconcile on next reconnect
@@ -341,7 +347,13 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     initialLoadDone.current = false;
     remoteStateRef.current = {};
 
-    const collections = ['workshops', 'assets', 'categories', 'teams', 'checkouts', 'trash', 'logs'];
+    // Members never see the trash or the activity log, so don't download them on their phones
+    const collections = ['workshops', 'assets', 'categories', 'teams', 'checkouts'];
+    if (role === 'member') {
+      setRoomState((prev) => ({ ...prev, trash: [], logs: [] }));
+    } else {
+      collections.push('trash', 'logs');
+    }
     const unsubscribers = [];
 
     const metaRef = ref(db, `rooms/${roomCode}/createdAt`);
@@ -366,16 +378,18 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
       unsubscribers.push(() => off(settingsRef));
 
       collections.forEach((path) => {
-        const dbRef = ref(db, `rooms/${roomCode}/${path}`);
+        const pathRef = ref(db, `rooms/${roomCode}/${path}`);
+        const dbRef = path === 'logs' ? query(pathRef, orderByChild('timestamp'), limitToLast(100)) : pathRef;
         let firstLoad = true;
 
         onValue(
           dbRef,
           (snapshot) => {
             if (cancelled) return;
-            const { items, isKeyedById, mapById } = sanitizeRemoteCollection(snapshot.val(), path);
+            const { items, isKeyedById, mapById, keyById } = sanitizeRemoteCollection(snapshot.val(), path);
             const json = JSON.stringify(mapById);
-            remoteStateRef.current[path] = { mapById, isKeyedById, json };
+            remoteStateRef.current[path] = { mapById, isKeyedById, keyById, json };
+            remoteArraysRef.current.add(items);
 
             setRoomState((prev) => {
               const prevJson = JSON.stringify(toIdMap(prev[path] || []));
@@ -494,8 +508,24 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
 
   const pushRoomCollection = useCallback(
     (path, items) => {
-      if (!canWritePath(path)) return;
+      if (!canWritePath(path) || remoteArraysRef.current.has(items)) return;
       const remote = remoteStateRef.current[path] || { mapById: {}, isKeyedById: true };
+
+      if (role === 'member' && !remote.isKeyedById) {
+        const memberDiff = computeCollectionDiff(remote.mapById, items, true);
+        if (memberDiff.mode === 'noop') return;
+        remoteStateRef.current[path] = {
+          ...remote,
+          mapById: memberDiff.nextMap,
+          json: JSON.stringify(memberDiff.nextMap),
+        };
+        scheduleWrite(roomCode, path, {
+          ...memberDiff,
+          payload: remapPatchKeys(memberDiff.payload, remote.keyById),
+        });
+        return;
+      }
+
       const diff = computeCollectionDiff(remote.mapById, items, remote.isKeyedById);
       if (diff.mode === 'noop') return;
 
@@ -506,7 +536,7 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
       };
       scheduleWrite(roomCode, path, diff);
     },
-    [roomCode, canWritePath, scheduleWrite]
+    [roomCode, role, canWritePath, scheduleWrite]
   );
 
   useEffect(() => { pushRoomCollection('workshops', roomState.workshops); }, [roomState.workshops, pushRoomCollection]);
@@ -580,6 +610,34 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     [roomCode, role, isOnline]
   );
 
+  // Creates one checkout and confirms it against the server, so two people can't both take the last unit.
+  // The server timestamp decides the order; whoever was second gets their record withdrawn again.
+  const createRoomCheckout = useCallback(
+    async (checkout, totalQuantity) => {
+      if (!roomCode || !canWritePath('checkouts') || !auth.currentUser) return { success: false, error: 'rejected' };
+      const itemRef = ref(db, `rooms/${roomCode}/checkouts/${checkout.id}`);
+      try {
+        await set(itemRef, { ...checkout, createdBy: auth.currentUser.uid, createdTs: serverTimestamp() });
+      } catch (err) {
+        console.error('Checkout rejected:', err);
+        return { success: false, error: 'rejected' };
+      }
+      try {
+        const snap = await get(ref(db, `rooms/${roomCode}/checkouts`));
+        const { items, mapById } = sanitizeRemoteCollection(snap.val(), 'checkouts');
+        const saved = mapById[checkout.id];
+        if (saved && isCheckoutOversubscribed(saved, items, totalQuantity)) {
+          await remove(itemRef);
+          return { success: false, error: 'taken' };
+        }
+      } catch (err) {
+        console.error('Checkout stock re-check failed:', err);
+      }
+      return { success: true };
+    },
+    [roomCode, canWritePath]
+  );
+
   // Admin-only: Clear all room activity logs
   const clearRoomLogs = useCallback(async () => {
     if (!roomCode || role !== 'admin') return false;
@@ -617,63 +675,104 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     }
   }, [roomCode, ensureMemberSession]);
 
-  // Admin operation: Set or rotate the Team Leader Password directly from Site Admin Panel
-  const setLeaderPassword = useCallback(async (newPassword) => {
+  // Admin operation: Set or rotate the Team Leader Password directly from Site Admin Panel (with live auth verification)
+  const setLeaderPassword = useCallback(async (newPassword, currentLeaderPass = '') => {
     if (auth.currentUser?.email !== ROLE_EMAILS.admin) {
-      return { success: false, error: 'Admin privileges required' };
+      return { success: false, error: 'admin_required' };
     }
     const cleanPass = String(newPassword || '').trim();
+    const cleanPrev = String(currentLeaderPass || '').trim();
     if (cleanPass.length < 6) {
       return { success: false, error: 'min_length' };
     }
 
     const provAuth = getProvisionerAuth();
+    let storedPass = null;
     try {
-      // Check if leader account already exists via stored adminSecrets
       const secSnap = await get(ref(db, 'adminSecrets/leaderPass'));
       if (secSnap.exists() && secSnap.val()) {
-        const cred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, secSnap.val());
-        await updatePassword(cred.user, cleanPass);
-        await signOut(provAuth);
-      } else {
+        storedPass = String(secSnap.val());
+      }
+    } catch {
+      // /adminSecrets may not be readable yet if updated database.rules.json hasn't been pasted into Firebase Console
+    }
+
+    const prevToTry = cleanPrev || storedPass;
+
+    try {
+      let updated = false;
+      if (prevToTry) {
+        try {
+          const cred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, prevToTry);
+          await updatePassword(cred.user, cleanPass);
+          await signOut(provAuth);
+          updated = true;
+        } catch {
+          if (cleanPrev) {
+            return { success: false, error: 'wrong_password' };
+          }
+        }
+      }
+
+      if (!updated) {
         try {
           const cred = await createUserWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, cleanPass);
           if (cred.user) await signOut(provAuth);
         } catch (createErr) {
           if (createErr?.code === 'auth/email-already-in-use') {
-            // Try signing in with the new password in case it matches existing
-            const cred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, cleanPass);
-            if (cred.user) await signOut(provAuth);
+            try {
+              const cred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, cleanPass);
+              if (cred.user) await signOut(provAuth);
+            } catch {
+              return { success: false, error: 'leader_current_pass_needed' };
+            }
+          } else if (
+            createErr?.code === 'auth/operation-not-allowed' ||
+            createErr?.code === 'auth/admin-restricted-operation'
+          ) {
+            return { success: false, error: 'signup_disabled' };
           } else {
-            throw createErr;
+            return { success: false, error: createErr?.message || 'unknown' };
           }
         }
       }
 
-      await set(ref(db, 'adminSecrets/leaderPass'), cleanPass);
-      await set(ref(db, 'config/leaderEnabled'), true);
-      return { success: true };
+      // Verify round-trip login on Firebase Auth servers so success is 100% guaranteed
+      const verifyCred = await signInWithEmailAndPassword(provAuth, ROLE_EMAILS.leader, cleanPass);
+      if (verifyCred.user) await signOut(provAuth);
+
+      let rulesSynced = true;
+      try {
+        await set(ref(db, 'adminSecrets/leaderPass'), cleanPass);
+        await set(ref(db, 'config/leaderEnabled'), true);
+      } catch {
+        rulesSynced = false;
+      }
+
+      return { success: true, verified: true, rulesSynced };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'unknown' };
     }
   }, []);
 
-  // Admin operation: Rotate Admin Password (supports optional re-auth when session is old)
+  // Admin operation: Rotate Admin Password (requires & re-verifies current password upfront)
   const changeAdminPassword = useCallback(async (newPassword, currentPassword = '') => {
     if (!auth.currentUser || auth.currentUser.email !== ROLE_EMAILS.admin) {
-      return { success: false, error: 'Admin privileges required' };
+      return { success: false, error: 'admin_required' };
     }
     const cleanPass = String(newPassword || '').trim();
+    const cleanCurrent = String(currentPassword || '').trim();
+    if (!cleanCurrent) {
+      return { success: false, error: 'current_pass_required' };
+    }
     if (cleanPass.length < 6) {
       return { success: false, error: 'min_length' };
     }
     try {
-      if (String(currentPassword || '').trim()) {
-        const credential = EmailAuthProvider.credential(ROLE_EMAILS.admin, String(currentPassword).trim());
-        await reauthenticateWithCredential(auth.currentUser, credential);
-      }
+      const credential = EmailAuthProvider.credential(ROLE_EMAILS.admin, cleanCurrent);
+      await reauthenticateWithCredential(auth.currentUser, credential);
       await updatePassword(auth.currentUser, cleanPass);
-      return { success: true };
+      return { success: true, verified: true };
     } catch (err) {
       if (err?.code === 'auth/requires-recent-login') {
         return { success: false, error: 'requires_recent_login' };
@@ -685,7 +784,7 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
       ) {
         return { success: false, error: 'wrong_password' };
       }
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'unknown' };
     }
   }, []);
 
@@ -802,6 +901,7 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     setRoomCheckouts,
     setRoomTrash,
     logRoomActivity,
+    createRoomCheckout,
     clearRoomLogs,
     isOnline,
     syncStatus,

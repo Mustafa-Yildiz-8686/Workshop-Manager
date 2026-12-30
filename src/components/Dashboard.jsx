@@ -1,6 +1,6 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Clock, AlertTriangle, RotateCcw, Search, ArrowRight } from 'lucide-react';
-import { EmptyState } from './UI';
+import { EmptyState, ConfirmDialog } from './UI';
 import { KpiIllustration, CategoryIllustration } from './Illustrations';
 import { today, daysDiff, isCheckoutOverdue } from '../helpers';
 
@@ -87,6 +87,8 @@ const DashboardScreen = ({
     groupedByTeam[c.teamId].items.push(c);
   });
 
+  const [confirmReturn, setConfirmReturn] = useState(null);
+
   const formatDueText = (daysLeft) => {
     if (daysLeft < 0) return `${Math.abs(daysLeft)} ${t('daysOverdue')}`;
     if (daysLeft === 0) return t('dueToday');
@@ -128,7 +130,7 @@ const DashboardScreen = ({
         </div>
         <button
           type="button"
-          onClick={() => onReturn(co)}
+          onClick={() => setConfirmReturn(co)}
           disabled={!canWrite}
           className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 ${
             canWrite
@@ -145,6 +147,16 @@ const DashboardScreen = ({
 
   return (
     <div className="space-y-6">
+      <ConfirmDialog
+        open={!!confirmReturn}
+        onClose={() => setConfirmReturn(null)}
+        onConfirm={() => {
+          onReturn(confirmReturn);
+          setConfirmReturn(null);
+        }}
+        message={t('confirmReturn')}
+        t={t}
+      />
       {/* Illustrated Makerspace Hero Banner */}
       <div className="relative overflow-hidden rounded-3xl bg-card border grid grid-cols-1 md:grid-cols-12 items-stretch">
         <div className="md:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-4 z-10">

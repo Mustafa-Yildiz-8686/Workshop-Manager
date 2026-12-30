@@ -12,6 +12,7 @@ const WorkshopSwitcher = ({
   setAssets,
   setCategories,
   setCheckouts,
+  onLogActivity,
   showToast,
   t,
   canWrite,
@@ -56,11 +57,13 @@ const WorkshopSwitcher = ({
       setWorkshops((p) =>
         p.map((w) => (w.id === editWs.id ? { ...w, name: cleanName, color: form.color } : w))
       );
+      onLogActivity?.('workshop_updated', cleanName, editWs.name);
       showToast(t('workshopUpdated'));
     } else {
       const newWs = { id: genId(), name: cleanName, color: form.color, createdAt: new Date().toISOString() };
       setWorkshops((p) => [...p, newWs]);
       setActiveWorkshopId(newWs.id);
+      onLogActivity?.('workshop_added', cleanName);
       showToast(t('workshopAdded'));
     }
     setShowAdd(false);
@@ -80,6 +83,7 @@ const WorkshopSwitcher = ({
       const remaining = workshops.filter((w) => w.id !== wsId);
       setActiveWorkshopId(remaining.length > 0 ? remaining[0].id : null);
     }
+    onLogActivity?.('workshop_deleted', workshops.find((w) => w.id === wsId)?.name || wsId);
     showToast(t('workshopDeleted'));
     setConfirmDel(null);
   };
@@ -90,7 +94,7 @@ const WorkshopSwitcher = ({
   };
 
   return (
-    <div className="relative min-w-0 flex-1 max-w-[210px] sm:max-w-[240px]" ref={dropRef}>
+    <div className="relative min-w-0 lg:min-w-[150px] flex-1 max-w-[210px] sm:max-w-[240px]" ref={dropRef}>
       <button
         type="button"
         onClick={() => setOpen((p) => !p)}

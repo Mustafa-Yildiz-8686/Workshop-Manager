@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Sun, Moon, Globe, Download, Upload, RotateCcw, Settings,
-  Cloud, CloudOff, WifiOff, Link, Unlink, Copy, Database, Lock, Share2, Shield, KeyRound, RefreshCw
+  Cloud, CloudOff, WifiOff, Link, Unlink, Copy, Database, Lock, Share2, Shield, KeyRound, RefreshCw,
+  CheckCircle2, AlertCircle
 } from 'lucide-react';
 import translations from './i18n';
 import {
@@ -13,7 +14,7 @@ import {
   parseAndSanitizeImport,
   isCheckoutOverdue,
 } from './helpers';
-import { Toast, ConfirmDialog, Modal, Btn, Badge } from './components/UI';
+import { Toast, ConfirmDialog, Modal, Btn, Badge, PasswordField } from './components/UI';
 import { NavIllustration } from './components/Illustrations';
 import DashboardScreen from './components/Dashboard';
 import AssetsScreen from './components/Assets';
@@ -23,6 +24,7 @@ import HistoryScreen from './components/History';
 import FirstRunWizard from './components/FirstRunWizard';
 import WorkshopSwitcher from './components/WorkshopSwitcher';
 import AdminPanel from './components/AdminPanel';
+import RoomLoading from './components/RoomLoading';
 import useFirebaseSync from './useFirebaseSync';
 
 const BRAND_CREST = `${import.meta.env.BASE_URL}illustrations/brand-crest.webp`;
@@ -66,6 +68,7 @@ const App = () => {
   });
   const [selectedLoginRole, setSelectedLoginRole] = useState('leader'); // 'leader' | 'admin'
   const [rolePasswordInput, setRolePasswordInput] = useState('');
+  const [roleLoginFeedback, setRoleLoginFeedback] = useState(null);
 
   const [quickCheckoutAsset, setQuickCheckoutAsset] = useState(null);
   const [jumpCategoryId, setJumpCategoryId] = useState(null);
@@ -112,6 +115,7 @@ const App = () => {
     setRoomCheckouts,
     setRoomTrash,
     logRoomActivity,
+    createRoomCheckout,
     clearRoomLogs,
     isOnline,
     syncStatus,
@@ -180,7 +184,8 @@ const App = () => {
       if (result.error === 'not_found') {
         showToast(t('roomNotFound'), 'error');
       } else {
-        showToast(result.error, 'error');
+        console.error('Joining room failed:', result.error);
+        showToast(t('connectionFailed'), 'error');
       }
       return false;
     },
@@ -303,19 +308,24 @@ const App = () => {
   const handleRoleLogin = async () => {
     if (!rolePasswordInput.trim()) return;
     setSyncLoading(true);
+    setRoleLoginFeedback(null);
     const res = await signInAsRole(selectedLoginRole, rolePasswordInput.trim());
     setSyncLoading(false);
     if (res.success) {
       setRolePasswordInput('');
       const label = selectedLoginRole === 'admin' ? t('roleAdmin') : t('roleLeader');
-      showToast(`${t('roleUnlockedToast')} ${label}`);
+      const msg = `${t('roleUnlockedToast')} ${label}`;
+      setRoleLoginFeedback({ type: 'success', text: msg });
+      showToast(msg);
     } else {
+      setRoleLoginFeedback({ type: 'error', text: t('wrongPassword') });
       showToast(t('wrongPassword'), 'error');
     }
   };
 
   const handleLockRole = async () => {
     await lockRole();
+    setRoleLoginFeedback({ type: 'info', text: t('roleLockedToast') });
     showToast(t('roleLockedToast'), 'info');
   };
 
@@ -654,8 +664,8 @@ const App = () => {
       {/* Sticky Top Header */}
       <header className="sticky top-0 z-30 bg-nav backdrop-blur-xl border-b">
         <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
-          {/* Left: Illustrated Crest & Workshop Switcher */}
-          <div className="flex-1 lg:flex-initial min-w-0 flex items-center gap-2 overflow-hidden">
+          {/* Left: Illustrated Crest & Workshop Switcher (no overflow-hidden here so dropdown opens cleanly!) */}
+          <div className="flex-1 lg:flex-initial min-w-0 flex items-center gap-2">
             <button
               type="button"
               onClick={() => setTab('dashboard')}
@@ -674,6 +684,7 @@ const App = () => {
               setAssets={setAssets}
               setCategories={setCategories}
               setCheckouts={setCheckouts}
+              onLogActivity={syncEnabled ? logRoomActivity : null}
               showToast={showToast}
               t={t}
               canWrite={permissions.canManageWorkshops}
@@ -695,7 +706,9 @@ const App = () => {
                       : 'text-muted hover:text-heading border border-transparent'
                   }`}
                 >
-                  <NavIllustration id={id} size={17} />
+                  <span className="hidden xl:block">
+                    <NavIllustration id={id} size={17} />
+                  </span>
                   <span>{label}</span>
                   {badge > 0 && (
                     <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white font-mono-tech">
@@ -727,7 +740,7 @@ const App = () => {
                 className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all hover:brightness-110 ${roleInfo.pillClass}`}
               >
                 {role === 'admin' ? <Shield size={13} /> : role === 'leader' ? <KeyRound size={13} /> : <Cloud size={13} />}
-                <span className="hidden sm:inline">{roleInfo.label} ·</span>
+                <span className="hidden sm:inline lg:hidden xl:inline">{roleInfo.label} ·</span>
                 <span className="font-mono-tech tracking-wider">{roomCode}</span>
               </button>
             )}
@@ -879,11 +892,13 @@ const App = () => {
       {/* Main Content (shows clean room loading skeleton until Firebase delivers initial room snapshot) */}
       <main className="max-w-6xl mx-auto px-4 pt-5">
         {syncEnabled && !roomState.loaded ? (
-          <div className="bg-card rounded-3xl border p-12 text-center space-y-3">
-            <RefreshCw size={28} className="text-amber-500 animate-spin mx-auto" />
-            <p className="text-sm font-bold text-heading">{t('loadingRoomData')}</p>
-            <p className="text-xs font-mono-tech text-teal-500 tracking-widest">{roomCode}</p>
-          </div>
+          <RoomLoading
+            roomCode={roomCode}
+            isOnline={isOnline}
+            denied={syncStatus === 'auth_required'}
+            onLeave={handleLeaveRoom}
+            t={t}
+          />
         ) : (
           <>
             {tab === 'dashboard' && (
@@ -933,6 +948,7 @@ const App = () => {
                 teams={teams}
                 checkouts={wsCheckouts}
                 setCheckouts={setCheckouts}
+                onCreateCheckout={syncEnabled ? createRoomCheckout : null}
                 categories={wsCategories}
                 initialAsset={quickCheckoutAsset}
                 onClearInitialAsset={() => setQuickCheckoutAsset(null)}
@@ -1006,7 +1022,14 @@ const App = () => {
       </nav>
 
       {/* Room & 3-Role Access Modal */}
-      <Modal open={showSyncModal} onClose={() => setShowSyncModal(false)} title={t('sync')}>
+      <Modal
+        open={showSyncModal}
+        onClose={() => {
+          setShowSyncModal(false);
+          setRoleLoginFeedback(null);
+        }}
+        title={t('sync')}
+      >
         <div className="space-y-5">
           {/* SECTION 1: ROOM CONNECTION */}
           {syncEnabled ? (
@@ -1041,17 +1064,22 @@ const App = () => {
           ) : (
             <div className="space-y-3">
               <p className="text-xs text-muted">{t('roleMemberDesc')}</p>
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2.5">
                 <input
                   value={joinCode}
                   onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                  onKeyDown={(e) => e.key === 'Enter' && handleJoinRoomByCode(joinCode)}
+                  onKeyDown={(e) => e.key === 'Enter' && joinCode.trim().length >= 4 && handleJoinRoomByCode(joinCode)}
                   placeholder={t('enterRoomCode')}
                   maxLength={8}
-                  className="flex-1 px-3 py-2.5 rounded-xl bg-input border text-sm text-center font-mono-tech font-bold tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-input border text-sm text-center font-mono-tech font-bold tracking-[0.25em] uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
-                <Btn variant="teal" onClick={() => handleJoinRoomByCode(joinCode)} disabled={syncLoading || joinCode.trim().length < 4}>
-                  {syncLoading ? '...' : t('joinRoom')}
+                <Btn
+                  variant="teal"
+                  className="w-full"
+                  onClick={() => handleJoinRoomByCode(joinCode)}
+                  disabled={syncLoading || joinCode.trim().length < 4}
+                >
+                  {syncLoading ? t('connecting') : t('joinRoom')}
                 </Btn>
               </div>
               {role === 'admin' && (
@@ -1082,7 +1110,10 @@ const App = () => {
             <div className="grid grid-cols-2 gap-1.5 bg-surface-tinted p-1 rounded-xl border">
               <button
                 type="button"
-                onClick={() => setSelectedLoginRole('leader')}
+                onClick={() => {
+                  setSelectedLoginRole('leader');
+                  setRoleLoginFeedback(null);
+                }}
                 className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
                   selectedLoginRole === 'leader'
                     ? 'bg-card text-blue-400 border border-blue-500/35 shadow-sm'
@@ -1093,7 +1124,10 @@ const App = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedLoginRole('admin')}
+                onClick={() => {
+                  setSelectedLoginRole('admin');
+                  setRoleLoginFeedback(null);
+                }}
                 className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
                   selectedLoginRole === 'admin'
                     ? 'bg-card text-amber-500 border border-amber-500/35 shadow-sm'
@@ -1108,17 +1142,44 @@ const App = () => {
               {selectedLoginRole === 'admin' ? t('roleAdminDesc') : t('roleLeaderDesc')}
             </p>
 
-            <div className="flex gap-2">
-              <input
-                type="password"
+            <div className="space-y-2.5">
+              <PasswordField
                 value={rolePasswordInput}
-                onChange={(e) => setRolePasswordInput(e.target.value)}
+                onChange={(e) => {
+                  setRolePasswordInput(e.target.value);
+                  if (roleLoginFeedback) setRoleLoginFeedback(null);
+                }}
                 onKeyDown={(e) => e.key === 'Enter' && handleRoleLogin()}
                 placeholder={selectedLoginRole === 'admin' ? t('adminPassword') : t('leaderPassword')}
-                className="flex-1 px-3.5 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                showToggleLabel={t('showPassword')}
+                hideToggleLabel={t('hidePassword')}
+                autoComplete="current-password"
               />
-              <Btn onClick={handleRoleLogin} disabled={syncLoading || !rolePasswordInput.trim()}>
-                {syncLoading ? '...' : t('unlock')}
+              {roleLoginFeedback && (
+                <div
+                  className={`flex items-start gap-2 px-3 py-2.5 rounded-xl border text-xs font-semibold ${
+                    roleLoginFeedback.type === 'error'
+                      ? 'bg-rose-500/12 border-rose-500/30 text-rose-500'
+                      : 'bg-emerald-500/12 border-emerald-500/30 text-emerald-500'
+                  }`}
+                >
+                  {roleLoginFeedback.type === 'error' ? (
+                    <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                  )}
+                  <span>{roleLoginFeedback.text}</span>
+                </div>
+              )}
+              <Btn className="w-full" onClick={handleRoleLogin} disabled={syncLoading || !rolePasswordInput.trim()}>
+                {syncLoading ? (
+                  <>
+                    <RefreshCw size={15} className="animate-spin" />
+                    {t('signingInBtn')}
+                  </>
+                ) : (
+                  t('unlock')
+                )}
               </Btn>
             </div>
 
