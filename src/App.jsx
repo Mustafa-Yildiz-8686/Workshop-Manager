@@ -24,6 +24,7 @@ import HistoryScreen from './components/History';
 import FirstRunWizard from './components/FirstRunWizard';
 import WorkshopSwitcher from './components/WorkshopSwitcher';
 import AdminPanel from './components/AdminPanel';
+import RoomLoading from './components/RoomLoading';
 import useFirebaseSync from './useFirebaseSync';
 
 const BRAND_CREST = `${import.meta.env.BASE_URL}illustrations/brand-crest.webp`;
@@ -114,6 +115,7 @@ const App = () => {
     setRoomCheckouts,
     setRoomTrash,
     logRoomActivity,
+    createRoomCheckout,
     clearRoomLogs,
     isOnline,
     syncStatus,
@@ -182,7 +184,8 @@ const App = () => {
       if (result.error === 'not_found') {
         showToast(t('roomNotFound'), 'error');
       } else {
-        showToast(result.error, 'error');
+        console.error('Joining room failed:', result.error);
+        showToast(t('connectionFailed'), 'error');
       }
       return false;
     },
@@ -681,6 +684,7 @@ const App = () => {
               setAssets={setAssets}
               setCategories={setCategories}
               setCheckouts={setCheckouts}
+              onLogActivity={syncEnabled ? logRoomActivity : null}
               showToast={showToast}
               t={t}
               canWrite={permissions.canManageWorkshops}
@@ -702,7 +706,9 @@ const App = () => {
                       : 'text-muted hover:text-heading border border-transparent'
                   }`}
                 >
-                  <NavIllustration id={id} size={17} />
+                  <span className="hidden xl:block">
+                    <NavIllustration id={id} size={17} />
+                  </span>
                   <span>{label}</span>
                   {badge > 0 && (
                     <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white font-mono-tech">
@@ -734,7 +740,7 @@ const App = () => {
                 className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all hover:brightness-110 ${roleInfo.pillClass}`}
               >
                 {role === 'admin' ? <Shield size={13} /> : role === 'leader' ? <KeyRound size={13} /> : <Cloud size={13} />}
-                <span className="hidden sm:inline">{roleInfo.label} ·</span>
+                <span className="hidden sm:inline lg:hidden xl:inline">{roleInfo.label} ·</span>
                 <span className="font-mono-tech tracking-wider">{roomCode}</span>
               </button>
             )}
@@ -886,11 +892,13 @@ const App = () => {
       {/* Main Content (shows clean room loading skeleton until Firebase delivers initial room snapshot) */}
       <main className="max-w-6xl mx-auto px-4 pt-5">
         {syncEnabled && !roomState.loaded ? (
-          <div className="bg-card rounded-3xl border p-12 text-center space-y-3">
-            <RefreshCw size={28} className="text-amber-500 animate-spin mx-auto" />
-            <p className="text-sm font-bold text-heading">{t('loadingRoomData')}</p>
-            <p className="text-xs font-mono-tech text-teal-500 tracking-widest">{roomCode}</p>
-          </div>
+          <RoomLoading
+            roomCode={roomCode}
+            isOnline={isOnline}
+            denied={syncStatus === 'auth_required'}
+            onLeave={handleLeaveRoom}
+            t={t}
+          />
         ) : (
           <>
             {tab === 'dashboard' && (
@@ -940,6 +948,7 @@ const App = () => {
                 teams={teams}
                 checkouts={wsCheckouts}
                 setCheckouts={setCheckouts}
+                onCreateCheckout={syncEnabled ? createRoomCheckout : null}
                 categories={wsCategories}
                 initialAsset={quickCheckoutAsset}
                 onClearInitialAsset={() => setQuickCheckoutAsset(null)}

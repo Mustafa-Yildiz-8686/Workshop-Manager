@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { db, auth, getProvisionerAuth } from './firebase';
-import { ref, set, update, onValue, off, get } from '@firebase/database';
+import {
+  ref, set, update, remove, onValue, off, get, query, orderByChild, limitToLast, serverTimestamp,
+} from '@firebase/database';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -20,6 +22,8 @@ import {
   sanitizeRemoteCollection,
   toIdMap,
   computeCollectionDiff,
+  remapPatchKeys,
+  isCheckoutOversubscribed,
 } from './helpers';
 
 const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
@@ -99,6 +103,7 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
 
   const initialLoadDone = useRef(false);
   const remoteStateRef = useRef({});
+  const remoteArraysRef = useRef(new WeakSet()); // arrays that came from the server and must never be echoed back
   const pendingPatchesRef = useRef({});
   const pendingFullSetRef = useRef({});
   const flushTimersRef = useRef({});
@@ -243,8 +248,9 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     onWriteErrorRef.current?.(path, err);
     try {
       const snap = await get(ref(db, `rooms/${code}/${path}`));
-      const { items, isKeyedById, mapById } = sanitizeRemoteCollection(snap.val(), path);
-      remoteStateRef.current[path] = { mapById, isKeyedById, json: JSON.stringify(mapById) };
+      const { items, isKeyedById, mapById, keyById } = sanitizeRemoteCollection(snap.val(), path);
+      remoteStateRef.current[path] = { mapById, isKeyedById, keyById, json: JSON.stringify(mapById) };
+      remoteArraysRef.current.add(items);
       setRoomState((prev) => ({ ...prev, [path]: items }));
     } catch {
       // Listener will reconcile on next reconnect
@@ -341,7 +347,13 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     initialLoadDone.current = false;
     remoteStateRef.current = {};
 
-    const collections = ['workshops', 'assets', 'categories', 'teams', 'checkouts', 'trash', 'logs'];
+    // Members never see the trash or the activity log, so don't download them on their phones
+    const collections = ['workshops', 'assets', 'categories', 'teams', 'checkouts'];
+    if (role === 'member') {
+      setRoomState((prev) => ({ ...prev, trash: [], logs: [] }));
+    } else {
+      collections.push('trash', 'logs');
+    }
     const unsubscribers = [];
 
     const metaRef = ref(db, `rooms/${roomCode}/createdAt`);
@@ -366,16 +378,18 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
       unsubscribers.push(() => off(settingsRef));
 
       collections.forEach((path) => {
-        const dbRef = ref(db, `rooms/${roomCode}/${path}`);
+        const pathRef = ref(db, `rooms/${roomCode}/${path}`);
+        const dbRef = path === 'logs' ? query(pathRef, orderByChild('timestamp'), limitToLast(100)) : pathRef;
         let firstLoad = true;
 
         onValue(
           dbRef,
           (snapshot) => {
             if (cancelled) return;
-            const { items, isKeyedById, mapById } = sanitizeRemoteCollection(snapshot.val(), path);
+            const { items, isKeyedById, mapById, keyById } = sanitizeRemoteCollection(snapshot.val(), path);
             const json = JSON.stringify(mapById);
-            remoteStateRef.current[path] = { mapById, isKeyedById, json };
+            remoteStateRef.current[path] = { mapById, isKeyedById, keyById, json };
+            remoteArraysRef.current.add(items);
 
             setRoomState((prev) => {
               const prevJson = JSON.stringify(toIdMap(prev[path] || []));
@@ -494,8 +508,24 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
 
   const pushRoomCollection = useCallback(
     (path, items) => {
-      if (!canWritePath(path)) return;
+      if (!canWritePath(path) || remoteArraysRef.current.has(items)) return;
       const remote = remoteStateRef.current[path] || { mapById: {}, isKeyedById: true };
+
+      if (role === 'member' && !remote.isKeyedById) {
+        const memberDiff = computeCollectionDiff(remote.mapById, items, true);
+        if (memberDiff.mode === 'noop') return;
+        remoteStateRef.current[path] = {
+          ...remote,
+          mapById: memberDiff.nextMap,
+          json: JSON.stringify(memberDiff.nextMap),
+        };
+        scheduleWrite(roomCode, path, {
+          ...memberDiff,
+          payload: remapPatchKeys(memberDiff.payload, remote.keyById),
+        });
+        return;
+      }
+
       const diff = computeCollectionDiff(remote.mapById, items, remote.isKeyedById);
       if (diff.mode === 'noop') return;
 
@@ -506,7 +536,7 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
       };
       scheduleWrite(roomCode, path, diff);
     },
-    [roomCode, canWritePath, scheduleWrite]
+    [roomCode, role, canWritePath, scheduleWrite]
   );
 
   useEffect(() => { pushRoomCollection('workshops', roomState.workshops); }, [roomState.workshops, pushRoomCollection]);
@@ -578,6 +608,34 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
       });
     },
     [roomCode, role, isOnline]
+  );
+
+  // Creates one checkout and confirms it against the server, so two people can't both take the last unit.
+  // The server timestamp decides the order; whoever was second gets their record withdrawn again.
+  const createRoomCheckout = useCallback(
+    async (checkout, totalQuantity) => {
+      if (!roomCode || !canWritePath('checkouts') || !auth.currentUser) return { success: false, error: 'rejected' };
+      const itemRef = ref(db, `rooms/${roomCode}/checkouts/${checkout.id}`);
+      try {
+        await set(itemRef, { ...checkout, createdBy: auth.currentUser.uid, createdTs: serverTimestamp() });
+      } catch (err) {
+        console.error('Checkout rejected:', err);
+        return { success: false, error: 'rejected' };
+      }
+      try {
+        const snap = await get(ref(db, `rooms/${roomCode}/checkouts`));
+        const { items, mapById } = sanitizeRemoteCollection(snap.val(), 'checkouts');
+        const saved = mapById[checkout.id];
+        if (saved && isCheckoutOversubscribed(saved, items, totalQuantity)) {
+          await remove(itemRef);
+          return { success: false, error: 'taken' };
+        }
+      } catch (err) {
+        console.error('Checkout stock re-check failed:', err);
+      }
+      return { success: true };
+    },
+    [roomCode, canWritePath]
   );
 
   // Admin-only: Clear all room activity logs
@@ -843,6 +901,7 @@ const useFirebaseSync = ({ onRoomMissing, onWriteError }) => {
     setRoomCheckouts,
     setRoomTrash,
     logRoomActivity,
+    createRoomCheckout,
     clearRoomLogs,
     isOnline,
     syncStatus,

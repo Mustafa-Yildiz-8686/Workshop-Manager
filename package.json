@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test tests/*.test.mjs",
+    "test:rules": "npx -y firebase-tools@14 emulators:exec --only database --project demo-workshop \"node tests/rules.emulator.mjs\"",
     "predeploy": "vite build",
     "deploy": "gh-pages -d dist"
   },

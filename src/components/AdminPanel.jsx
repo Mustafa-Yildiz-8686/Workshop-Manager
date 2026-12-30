@@ -45,6 +45,8 @@ const AdminPanel = ({
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [confirmDelRoom, setConfirmDelRoom] = useState(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
 
   // Detailed Team Leader Password state
   const [currentLeaderPass, setCurrentLeaderPass] = useState('');
@@ -285,6 +287,12 @@ const AdminPanel = ({
 
   const roleBadgeColor = (r) => (r === 'admin' ? '#f59e0b' : r === 'leader' ? '#3b82f6' : '#14b8a6');
   const roleLabel = (r) => (r === 'admin' ? t('roleAdmin') : r === 'leader' ? t('roleLeader') : t('roleMember'));
+
+  const actionLabel = (action) => {
+    const key = `log_${action}`;
+    const label = t(key);
+    return label === key ? action : label;
+  };
 
   const adminTabs = [
     { id: 'rooms', label: t('adminTabRooms'), icon: Database },
@@ -763,7 +771,7 @@ const AdminPanel = ({
                             migrationFeedback.type === 'success' ? 'text-emerald-500' : 'text-rose-500'
                           }`}
                         >
-                          ✓ {migrationFeedback.text}
+                          {migrationFeedback.type === 'success' ? '✓' : '✕'} {migrationFeedback.text}
                         </p>
                       )}
                     </div>
@@ -781,7 +789,7 @@ const AdminPanel = ({
                     {(roomState?.trash?.length || 0) > 0 && (
                       <button
                         type="button"
-                        onClick={onEmptyTrash}
+                        onClick={() => setConfirmEmptyTrash(true)}
                         className="text-xs font-bold text-rose-500 hover:underline"
                       >
                         {t('emptyTrashBtn')}
@@ -828,7 +836,7 @@ const AdminPanel = ({
                   {(roomState?.logs?.length || 0) > 0 && (
                     <button
                       type="button"
-                      onClick={onClearLogs}
+                      onClick={() => setConfirmClearLogs(true)}
                       className="text-xs font-bold text-rose-500 hover:underline"
                     >
                       {t('clearLogsBtn')}
@@ -847,7 +855,7 @@ const AdminPanel = ({
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge color={roleBadgeColor(entry.role)}>{roleLabel(entry.role)}</Badge>
-                            <span className="text-xs font-bold text-heading">{entry.action}</span>
+                            <span className="text-xs font-bold text-heading">{actionLabel(entry.action)}</span>
                             {entry.target && (
                               <span className="text-xs text-amber-500 font-semibold truncate">· {entry.target}</span>
                             )}
@@ -872,6 +880,28 @@ const AdminPanel = ({
         onClose={() => setConfirmDelRoom(null)}
         onConfirm={() => handleDeleteRoom(confirmDelRoom)}
         message={t('deleteRoomConfirm').replace('{code}', confirmDelRoom || '')}
+        t={t}
+      />
+
+      <ConfirmDialog
+        open={confirmEmptyTrash}
+        onClose={() => setConfirmEmptyTrash(false)}
+        onConfirm={() => {
+          onEmptyTrash?.();
+          setConfirmEmptyTrash(false);
+        }}
+        message={t('confirmEmptyTrash')}
+        t={t}
+      />
+
+      <ConfirmDialog
+        open={confirmClearLogs}
+        onClose={() => setConfirmClearLogs(false)}
+        onConfirm={() => {
+          onClearLogs?.();
+          setConfirmClearLogs(false);
+        }}
+        message={t('confirmClearLogs')}
         t={t}
       />
     </Modal>

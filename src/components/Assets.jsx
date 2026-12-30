@@ -11,7 +11,7 @@ import {
   fmtDate,
   today,
   TEAM_COLORS,
-  SEED_CATEGORIES,
+  getSeedCategories,
   FIELD_LIMITS,
   matchesAssetSearch,
   migrateAssetToV3,
@@ -169,6 +169,7 @@ const AssetsScreen = ({
   const [editAsset, setEditAsset] = useState(null);
   const [showCatMgmt, setShowCatMgmt] = useState(false);
   const [showTrashModal, setShowTrashModal] = useState(false);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [catForm, setCatForm] = useState(null);
   const [catFormData, setCatFormData] = useState({ name: '', color: '#3b82f6' });
   const [confirmDel, setConfirmDel] = useState(null);
@@ -444,15 +445,7 @@ const AssetsScreen = ({
 
   const handleSeedDefaultCategories = () => {
     if (!activeWorkshopId) return;
-    const trDefaults = [
-      { name: 'El Aletleri', color: '#f59e0b' },
-      { name: 'Elektrikli Aletler', color: '#ef4444' },
-      { name: 'Elektronik & Sensör', color: '#3b82f6' },
-      { name: 'İş Güvenliği', color: '#22c55e' },
-      { name: 'Ölçüm & Test', color: '#a855f7' },
-    ];
-    const templates = lang === 'tr' ? trDefaults : SEED_CATEGORIES;
-    const created = templates.map((c) => ({
+    const created = getSeedCategories(lang).map((c) => ({
       id: genId(),
       name: c.name,
       color: c.color,
@@ -1102,7 +1095,7 @@ const AssetsScreen = ({
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={onEmptyTrash}
+                    onClick={() => setConfirmEmptyTrash(true)}
                     className="text-xs font-bold text-rose-500 hover:underline"
                   >
                     {t('emptyTrashBtn')}
@@ -1132,6 +1125,16 @@ const AssetsScreen = ({
             </>
           )}
         </div>
+        <ConfirmDialog
+          open={confirmEmptyTrash}
+          onClose={() => setConfirmEmptyTrash(false)}
+          onConfirm={() => {
+            onEmptyTrash?.();
+            setConfirmEmptyTrash(false);
+          }}
+          message={t('confirmEmptyTrash')}
+          t={t}
+        />
       </Modal>
 
       <ConfirmDialog

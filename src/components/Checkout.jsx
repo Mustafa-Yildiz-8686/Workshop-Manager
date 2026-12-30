@@ -3,7 +3,7 @@ import { Search, ChevronLeft, RotateCcw, MapPin, ArrowRight } from 'lucide-react
 import { Badge, Btn, Input, EmptyState, ConfirmDialog } from './UI';
 import { CategoryIllustration } from './Illustrations';
 import {
-  genId, today, addDays, daysDiff, fmtDate, FIELD_LIMITS,
+  genId, today, addDays, daysDiff, fmtDate, FIELD_LIMITS, MAX_CHECKOUT_DAYS,
   matchesAssetSearch, extractLocation, getAvailableQty
 } from '../helpers';
 
@@ -13,7 +13,7 @@ const RETURN_ART = `${import.meta.env.BASE_URL}illustrations/checkout-return.web
 const DURATIONS = [1, 2, 3, 5, 7, 14];
 
 const CheckoutScreen = ({
-  assets, teams, checkouts, setCheckouts, categories,
+  assets, teams, checkouts, setCheckouts, onCreateCheckout, categories,
   initialAsset, onClearInitialAsset, onLogActivity, showToast, t, lang, activeWorkshopId, canWrite, readOnlyReason
 }) => {
   const [mode, setMode] = useState('menu');
@@ -28,6 +28,7 @@ const CheckoutScreen = ({
   const [notes, setNotes] = useState('');
   const [assetSearch, setAssetSearch] = useState('');
   const [confirmReturn, setConfirmReturn] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
   const prevWorkshopRef = useRef(activeWorkshopId);
 
   const categoryById = useMemo(() => {
@@ -95,7 +96,7 @@ const CheckoutScreen = ({
   };
 
   const handleAdvanceToConfirm = () => {
-    if (effectiveDuration < 1) {
+    if (effectiveDuration < 1 || effectiveDuration > MAX_CHECKOUT_DAYS) {
       showToast(t('invalidDuration'), 'error');
       return;
     }
@@ -110,7 +111,8 @@ const CheckoutScreen = ({
     setStep(4);
   };
 
-  const submitCheckout = () => {
+  const submitCheckout = async () => {
+    if (submitting) return;
     if (!canWrite) {
       showToast(readOnlyReason || t('offlineReadOnly'), 'error');
       return;
@@ -122,7 +124,7 @@ const CheckoutScreen = ({
       showToast(t('insufficientQty'), 'error');
       return;
     }
-    const dur = Math.max(1, effectiveDuration);
+    const dur = Math.min(MAX_CHECKOUT_DAYS, Math.max(1, effectiveDuration));
     const now = new Date();
     const co = {
       id: genId(),
@@ -141,7 +143,17 @@ const CheckoutScreen = ({
       notes: notes.trim().slice(0, FIELD_LIMITS.notes),
       workshopId: activeWorkshopId,
     };
-    setCheckouts((p) => [...p, co]);
+    if (onCreateCheckout) {
+      setSubmitting(true);
+      const res = await onCreateCheckout(co, Number(liveAsset.totalQuantity) || 0);
+      setSubmitting(false);
+      if (!res.success) {
+        showToast(t(res.error === 'taken' ? 'checkoutTaken' : 'syncWriteFailed'), 'error');
+        return;
+      }
+    } else {
+      setCheckouts((p) => [...p, co]);
+    }
     onLogActivity?.('checkout_created', liveAsset.name, `${selectedMember.name} (${selectedTeam.name}) · ×${co.quantity}`);
     showToast(t('checkoutSuccess'));
     reset();
@@ -311,6 +323,7 @@ const CheckoutScreen = ({
     <div className="space-y-4 max-w-2xl">
       <button
         type="button"
+        disabled={submitting}
         onClick={step > 1 ? () => setStep(step - 1) : reset}
         className="inline-flex items-center gap-1 text-amber-500 text-sm font-bold hover:underline"
       >
@@ -523,6 +536,9 @@ const CheckoutScreen = ({
                 <input
                   type="number"
                   min="1"
+                  max={MAX_CHECKOUT_DAYS}
+                  inputMode="numeric"
+                  aria-label={t('duration')}
                   value={customDays}
                   onChange={(e) => setCustomDays(e.target.value)}
                   placeholder={t('days')}
@@ -585,11 +601,11 @@ const CheckoutScreen = ({
             )}
           </div>
           <div className="flex gap-3">
-            <Btn variant="secondary" className="flex-1" onClick={() => setStep(3)}>
+            <Btn variant="secondary" className="flex-1" disabled={submitting} onClick={() => setStep(3)}>
               {t('back')}
             </Btn>
-            <Btn className="flex-1" onClick={submitCheckout}>
-              {t('submitCheckout')}
+            <Btn className="flex-1" disabled={submitting} onClick={submitCheckout}>
+              {submitting ? t('savingBtn') : t('submitCheckout')}
             </Btn>
           </div>
         </div>

@@ -16,6 +16,7 @@ A responsive, offline-capable PWA for tracking workshop equipment, physical stor
 npm install
 npm run dev      # Start dev server at http://localhost:5173/Workshop-Manager/
 npm test         # Run automated unit & integration tests (node:test)
+npm run test:rules # Check database.rules.json in the Firebase emulator (needs Java)
 npm run build    # Build code-split production bundle + PWA service worker
 npm run deploy   # Publish dist/ to GitHub Pages
 ```

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Trash2, Cloud, Upload, Globe, Sun, Moon, Shield } from 'lucide-react';
 import { Btn, Input } from './UI';
 import { CategoryIllustration } from './Illustrations';
-import { genId, TEAM_COLORS, WORKSHOP_COLORS, SEED_CATEGORIES, FIELD_LIMITS } from '../helpers';
+import { genId, TEAM_COLORS, WORKSHOP_COLORS, getSeedCategories, FIELD_LIMITS } from '../helpers';
 
 const HERO_ART = `${import.meta.env.BASE_URL}illustrations/workbench-hero.webp`;
 const BRAND_CREST = `${import.meta.env.BASE_URL}illustrations/brand-crest.webp`;
@@ -19,6 +19,7 @@ const FirstRunWizard = ({
   onToggleLang,
   onToggleTheme,
 }) => {
+  const seedCategories = getSeedCategories(lang);
   const [step, setStep] = useState(0);
   const [quickCode, setQuickCode] = useState('');
   const [wizWorkshop, setWizWorkshop] = useState({ name: '', color: '#f59e0b' });
@@ -26,7 +27,7 @@ const FirstRunWizard = ({
   const [wizAssets, setWizAssets] = useState([]);
   const [teamForm, setTeamForm] = useState({ name: '', color: '#3b82f6' });
   const [memberInputs, setMemberInputs] = useState({});
-  const [assetForm, setAssetForm] = useState({ name: '', location: '', category: SEED_CATEGORIES[0]?.id || '', totalQuantity: 1 });
+  const [assetForm, setAssetForm] = useState({ name: '', location: '', category: seedCategories[0]?.id || '', totalQuantity: 1 });
 
   const addTeam = () => {
     const clean = teamForm.name.trim().slice(0, FIELD_LIMITS.teamName);
@@ -68,7 +69,7 @@ const FirstRunWizard = ({
         createdAt: new Date().toISOString(),
       },
     ]);
-    setAssetForm({ name: '', location: '', category: SEED_CATEGORIES[0]?.id || '', totalQuantity: 1 });
+    setAssetForm({ name: '', location: '', category: seedCategories[0]?.id || '', totalQuantity: 1 });
   };
 
   const removeAsset = (id) => setWizAssets((p) => p.filter((a) => a.id !== id));
@@ -76,12 +77,12 @@ const FirstRunWizard = ({
   const finish = () => {
     const wsName = wizWorkshop.name.trim().slice(0, FIELD_LIMITS.workshopName) || t('defaultWorkshop');
     const workshop = { id: genId(), name: wsName, color: wizWorkshop.color, createdAt: new Date().toISOString() };
-    onComplete({ workshop, teams: wizTeams, assets: wizAssets, categories: SEED_CATEGORIES });
+    onComplete({ workshop, teams: wizTeams, assets: wizAssets, categories: seedCategories });
   };
 
   const skip = () => {
     const workshop = { id: genId(), name: t('defaultWorkshop'), color: '#f59e0b', createdAt: new Date().toISOString() };
-    onComplete({ workshop, teams: [], assets: [], categories: SEED_CATEGORIES });
+    onComplete({ workshop, teams: [], assets: [], categories: seedCategories });
   };
 
   const totalMembers = wizTeams.reduce((s, t2) => s + t2.members.length, 0);
@@ -427,7 +428,7 @@ const FirstRunWizard = ({
                 onChange={(e) => setAssetForm((p) => ({ ...p, category: e.target.value }))}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-input border text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
               >
-                {SEED_CATEGORIES.map((c) => (
+                {seedCategories.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
@@ -457,7 +458,7 @@ const FirstRunWizard = ({
           {wizAssets.length > 0 && (
             <div className="space-y-2">
               {wizAssets.map((a) => {
-                const cat = SEED_CATEGORIES.find((c) => c.id === a.category);
+                const cat = seedCategories.find((c) => c.id === a.category);
                 return (
                   <div key={a.id} className="bg-card-alt rounded-xl p-3 border flex items-center gap-3">
                     <CategoryIllustration category={cat} size={28} />

@@ -52,6 +52,8 @@ export const FIELD_LIMITS = {
   notes: 400,
 };
 
+export const MAX_CHECKOUT_DAYS = 365;
+
 export const LS = {
   _quotaListener: null,
   onQuotaError: (fn) => {
@@ -98,6 +100,17 @@ export const SEED_CATEGORIES = [
   { id: 'cat4', name: 'Safety Equipment', color: '#22c55e' },
   { id: 'cat5', name: 'Measurement', color: '#a855f7' },
 ];
+
+const SEED_CATEGORY_NAMES_TR = {
+  cat1: 'El Aletleri',
+  cat2: 'Elektrikli Aletler',
+  cat3: 'Elektronik & Sensör',
+  cat4: 'İş Güvenliği',
+  cat5: 'Ölçüm & Test',
+};
+
+export const getSeedCategories = (lang = 'en') =>
+  SEED_CATEGORIES.map((c) => (lang === 'tr' ? { ...c, name: SEED_CATEGORY_NAMES_TR[c.id] } : c));
 
 export const makeDefaultWorkshop = (name, color = '#f59e0b') => ({
   id: genId(),
@@ -435,7 +448,7 @@ export const parseAndSanitizeImport = (rawInput, defaultWorkshopName = 'Default 
       memberName: cleanStr(c.memberName, 120),
       quantity: Math.max(1, parseInt(c.quantity, 10) || 1),
       checkoutDate: cleanStr(c.checkoutDate, 40) || new Date().toISOString(),
-      dueDateDays: Math.max(1, parseInt(c.dueDateDays, 10) || 1),
+      dueDateDays: Math.min(3650, Math.max(1, parseInt(c.dueDateDays, 10) || 1)),
       dueDate: cleanStr(c.dueDate, 40) || new Date().toISOString(),
       returnedDate: c.returnedDate ? cleanStr(c.returnedDate, 40) : null,
       status: c.returnedDate ? 'returned' : 'active',
@@ -570,7 +583,7 @@ export const computeRolePermissions = ({ role, syncEnabled, isOnline, roomSettin
 // Firebase Realtime Database sync helpers (pure & unit-testable)
 export const sanitizeRemoteCollection = (val, path) => {
   if (val === null || val === undefined) {
-    return { items: [], isKeyedById: true, mapById: {} };
+    return { items: [], isKeyedById: true, mapById: {}, keyById: {} };
   }
 
   const isArr = Array.isArray(val);
@@ -579,6 +592,7 @@ export const sanitizeRemoteCollection = (val, path) => {
   let isKeyedById = !isArr;
   const items = [];
   const mapById = {};
+  const keyById = {};
   let needsLocationUpgrade = false;
 
   for (const [key, rawItem] of rawEntries) {
@@ -601,6 +615,7 @@ export const sanitizeRemoteCollection = (val, path) => {
     const normalized = item.id ? item : { ...item, id };
     items.push(normalized);
     mapById[id] = normalized;
+    keyById[id] = key;
   }
 
   if (!isArr) {
@@ -611,7 +626,27 @@ export const sanitizeRemoteCollection = (val, path) => {
     }
   }
 
-  return { items, isKeyedById, mapById, needsLocationUpgrade };
+  return { items, isKeyedById, mapById, keyById, needsLocationUpgrade };
+};
+
+// Members may only write single checkout records, never replace a whole legacy list, so their patches
+// must address each record by the key it is actually stored under (e.g. "0" instead of "c1")
+export const remapPatchKeys = (patch = {}, keyById = {}) =>
+  Object.fromEntries(Object.entries(patch).map(([id, val]) => [keyById[id] ?? id, val]));
+
+// Units of an asset already claimed on the server before the given checkout was committed
+export const isCheckoutOversubscribed = (checkout, allCheckouts = [], totalQuantity = 0) => {
+  const claimedBefore = allCheckouts
+    .filter(
+      (c) =>
+        c &&
+        c.id !== checkout.id &&
+        !c.returnedDate &&
+        c.assetId === checkout.assetId &&
+        (Number(c.createdTs) || 0) <= (Number(checkout.createdTs) || 0)
+    )
+    .reduce((sum, c) => sum + (Number(c.quantity) || 0), 0);
+  return claimedBefore + (Number(checkout.quantity) || 0) > totalQuantity;
 };
 
 export const toIdMap = (items = []) => {

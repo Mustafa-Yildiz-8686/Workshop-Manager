@@ -40,6 +40,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
     const newName = editName.trim().slice(0, FIELD_LIMITS.teamName);
     setTeams((p) => p.map((t2) => (t2.id === tm.id ? { ...t2, name: newName } : t2)));
     setCheckouts((p) => p.map((c) => (c.teamId === tm.id ? { ...c, teamName: newName } : c)));
+    onLogActivity?.('team_updated', newName, tm.name);
     showToast(t('teamRenamed'));
     setIsEditing(false);
   };
@@ -52,6 +53,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
         t2.id === tm.id ? { ...t2, members: [...(t2.members || []), { id: genId(), name: cleanMember }] } : t2
       )
     );
+    onLogActivity?.('member_added', cleanMember, tm.name);
     showToast(t('memberAdded'));
     setNewMember('');
   };
@@ -67,6 +69,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
       )
     );
     setCheckouts((p) => p.map((c) => (c.memberId === mid ? { ...c, memberName: trimmed } : c)));
+    onLogActivity?.('member_updated', trimmed, tm.name);
     setEditingMemberId(null);
     showToast(t('memberRenamed'));
   };
@@ -88,6 +91,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
     setTeams((p) =>
       p.map((t2) => (t2.id === tm.id ? { ...t2, members: (t2.members || []).filter((m) => m.id !== mid) } : t2))
     );
+    onLogActivity?.('member_removed', (tm.members || []).find((m) => m.id === mid)?.name || mid, tm.name);
     showToast(t('memberRemoved'));
     setConfirmDel(null);
   };
@@ -109,6 +113,7 @@ const TeamsScreen = ({ teams, setTeams, checkouts, setCheckouts, onLogActivity, 
       return;
     }
     setTeams((p) => p.filter((t2) => t2.id !== tid));
+    onLogActivity?.('team_deleted', teams.find((t2) => t2.id === tid)?.name || tid);
     showToast(t('teamDeleted'));
     setConfirmDelTeam(null);
     setSelectedTeam(null);
